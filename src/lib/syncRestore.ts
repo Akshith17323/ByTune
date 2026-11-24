@@ -8,6 +8,7 @@
 import { useLibrary } from "../stores/library";
 import { useSettings } from "../stores/settings";
 import { useRecents } from "../stores/recents";
+import { useRecentItems } from "../stores/recentItems";
 import { useListening } from "../stores/listening";
 import { invalidateStatsCache } from "./recs/profile";
 import { hasBridge } from "./bridge";
@@ -17,6 +18,7 @@ const STORE_PERSIST: Record<string, { rehydrate: () => void | Promise<void> }> =
   settings: useSettings.persist,
   "recent-searches": useRecents.persist,
   "listening-signals": useListening.persist,
+  "recent-items": useRecentItems.persist,
 };
 
 let appliedSeq = 0;

@@ -217,3 +217,19 @@ test("non-web artwork urls are stripped from Replay rows, not dropped with them"
   assert.equal(bucket.albums.al.thumb, "", "unsafe album cover neutralized");
   assert.equal(bucket.tracks.t1.title, "S", "the row itself survives");
 });
+
+test("a Recent searches row restores, with malformed items dropped and unsafe covers stripped", async () => {
+  const items = [
+    { kind: "song", id: "v1", title: "Kill Bill", subtitle: "SZA", thumb: "https://i.ytimg.com/vi/v1/hqdefault.jpg", track: track("v1") },
+    { kind: "album", id: "MPRE1", title: "Rumours", subtitle: "Album • Fleetwood Mac", thumb: "javascript:alert(1)" },
+    { kind: "song", id: "v2", title: "A song without its track", subtitle: "x", thumb: "" },
+    { kind: "mixtape", id: "m1", title: "Unknown kind", subtitle: "", thumb: "" },
+    { kind: "song", id: "v1", title: "Duplicate", subtitle: "SZA", thumb: "", track: track("v1") },
+    "not an item",
+  ];
+  const h = await fixture([row({ state: { items } }, "recent-items")]);
+  await h.api.restoreNow();
+  const out = plain(written(h.writes, "recent-items")[1].state.items);
+  assert.deepEqual(out.map((r) => `${r.kind}:${r.id}`), ["song:v1", "album:MPRE1"]);
+  assert.equal(out[1].thumb, "", "a non-web cover is stripped, not the item");
+});

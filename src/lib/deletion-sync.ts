@@ -22,7 +22,7 @@
  * ties. No merge consults wall time or invents an addition.
  */
 export const TOMBSTONE_LIMIT = 512;
-export type DeletionGroup = "liked" | "playlists" | "tracks" | "folders" | "followedArtists" | "history" | "searches";
+export type DeletionGroup = "liked" | "playlists" | "tracks" | "folders" | "followedArtists" | "history" | "searches" | "recents";
 export interface DeletionSync {
   schema: 1;
   clock: number;
@@ -38,12 +38,19 @@ export interface DeletionChange {
   id?: string;
   parent?: string;
 }
-const groups = new Set(["liked", "playlists", "tracks", "folders", "followedArtists", "history", "searches"]);
+const groups = new Set(["liked", "playlists", "tracks", "folders", "followedArtists", "history", "searches", "recents"]);
+/** Groups a whole-list clear applies to. */
+const clearable = new Set(["history", "searches", "recents"]);
 const object = (value: unknown): Record<string, any> =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, any> : {};
 const time = (value: unknown): number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER - 1 ? value : 0;
 export const searchKey = (q: string): string => q.trim().toLowerCase();
+/** A Recent searches entry's id ("song:<id>", "album:<id>"…): an id alone can repeat across kinds. */
+export const recentKey = (item: unknown): string => {
+  const o = object(item);
+  return typeof o.kind === "string" && o.kind && typeof o.id === "string" && o.id ? `${o.kind}:${o.id}` : "";
+};
 export const deletionKey = (group: DeletionGroup, id: string, parent?: string): string =>
   JSON.stringify(group === "tracks" ? [group, parent ?? "", id] : [group, group === "searches" ? searchKey(id) : id]);
 
@@ -56,7 +63,7 @@ function validKey(key: string): boolean {
 }
 function times(value: unknown, clears = false): Record<string, number> {
   return Object.fromEntries(Object.entries(object(value)).filter(([key, value]) =>
-    (clears ? key === "history" || key === "searches" : validKey(key)) && time(value) > 0
+    (clears ? clearable.has(key) : validKey(key)) && time(value) > 0
   ).sort(([a], [b]) => compare(a, b)));
 }
 export function readDeletionSync(value: unknown): DeletionSync {
@@ -82,8 +89,11 @@ function liveKeys(state: unknown): Set<string> {
   const s = object(state), keys = new Set<string>();
   for (const group of groups) {
     if (group === "tracks") continue;
-    for (const item of Array.isArray(s[group]) ? s[group] : []) {
-      const id = group === "searches" ? (typeof item === "string" ? searchKey(item) : "") : object(item).id;
+    // Recent searches keep their entries under `items`.
+    const list = s[group === "recents" ? "items" : group];
+    for (const item of Array.isArray(list) ? list : []) {
+      const id = group === "searches" ? (typeof item === "string" ? searchKey(item) : "")
+        : group === "recents" ? recentKey(item) : object(item).id;
       if (typeof id !== "string" || !id) continue;
       keys.add(deletionKey(group as DeletionGroup, id));
       if (group === "playlists") for (const track of Array.isArray(item.tracks) ? item.tracks : []) {
@@ -110,7 +120,7 @@ export function recordDeletionChanges(state: unknown, next: object, changes: Del
   meta.clock = at;
   for (const change of changes) {
     if (change.kind === "clear") {
-      if (change.group === "history" || change.group === "searches") meta.clears[change.group] = at;
+      if (clearable.has(change.group)) meta.clears[change.group] = at;
       continue;
     }
     if (!change.id) continue;

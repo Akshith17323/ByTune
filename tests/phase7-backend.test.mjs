@@ -343,6 +343,26 @@ async function signedIn(h) {
   h.calls.length = 0;
 }
 
+test("Recent searches' played and opened items upload with the account, and a cleared computer gets them back", async () => {
+  const item = { kind: "song", id: "v1", title: "Kill Bill", subtitle: "SZA", thumb: "", track: track("v1") };
+  const h = fixture();
+  try {
+    await signedIn(h);
+    await h.invoke("data:write", "recent-items", envelope({ items: [item] }), await h.invoke("data:scope"));
+    await h.sync.syncNow();
+    const up = h.uploads.find((v) => v.store_name === "recent-items");
+    assert.ok(up, "the list uploads with the account");
+    assert.deepEqual(plain(up.payload.state.items.map((r) => r.id)), ["v1"]);
+  } finally { await h.close(); }
+  const fresh = fixture();
+  try {
+    fresh.rows([row("recent-items", envelope({ items: [item] }))]);
+    await signedIn(fresh);
+    await fresh.sync.syncNow();
+    assert.deepEqual(plain(fresh.disk.readData("recent-items").state.items.map((r) => r.id)), ["v1"]);
+  } finally { await fresh.close(); }
+});
+
 test("sync notifies the union of merged and pulled stores once", async () => {
   const h = fixture();
   try {
@@ -441,7 +461,7 @@ test("account-switch sync reports all cleared stores once, even after a later re
     h.rows([row("library", library("remote")), row("settings", envelope({ crossfadeSeconds: 4 }))]);
     h.failWrite("settings");
     await assert.rejects(h.sync.syncNow(), /disk failed/);
-    assert.deepEqual(h.events, [{ stores: ["library", "settings", "recent-searches", "listening-signals", "listening-history", "artist-meta-cache"], seq: 1 }]);
+    assert.deepEqual(h.events, [{ stores: ["library", "settings", "recent-searches", "listening-signals", "listening-history", "artist-meta-cache", "recent-items"], seq: 1 }]);
     assert.equal(h.disk.readData("library").state.liked[0].id, "remote");
   } finally { await h.close(); }
 });

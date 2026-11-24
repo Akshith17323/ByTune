@@ -6,6 +6,7 @@ import { DEVICE_SETTINGS_FIELDS } from "./sync-merge";
 export const MAX_CLOUD_PAYLOAD_BYTES = 8 * 1024 * 1024;
 const MAX_NODES = 200_000;
 const forbidden = new Set(["__proto__", "constructor", "prototype"]);
+const RECENT_KINDS = new Set(["song", "artist", "album", "playlist"]);
 const invalid = (): never => { throw new Error("Invalid cloud backup data."); };
 const object = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v: unknown): v is string => typeof v === "string" && v.length <= 16_384;
@@ -162,6 +163,28 @@ export function validateCloudPayload(name: string, payload: unknown): boolean {
         ? state.searches.filter((q: unknown) => text(q) && q.length > 0)
         : [];
       if (JSON.stringify(state.searches) !== before) sanitized = true;
+    }
+  } else if (name === "recent-items") {
+    // Recent searches: songs played and pages opened from search. A song keeps
+    // the track it plays; one entry per kind and id, 20 at most.
+    if (state.items !== undefined) {
+      const before = JSON.stringify(state.items);
+      const list: unknown[] = Array.isArray(state.items) ? state.items : [];
+      const seen = new Set<string>();
+      stripUnsafeThumbs(list);
+      state.items = list.filter((r) => {
+        if (!object(r) || !RECENT_KINDS.has(r.kind) || !id(r.id) || !text(r.title) || !text(r.subtitle) || !text(r.thumb)) return false;
+        if (r.kind === "song") {
+          if (!object(r.track) || !id(r.track.id)) return false;
+          stripUnsafeThumbs([r.track]);
+          if (!trackOk(r.track)) return false;
+        }
+        const key = `${r.kind}:${r.id}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).slice(0, 20);
+      if (JSON.stringify(state.items) !== before) sanitized = true;
     }
   } else if (name === "listening-signals") {
     if (state.skips !== undefined) {

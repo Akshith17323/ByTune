@@ -4,7 +4,7 @@ import vm from "node:vm";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { mergeLibrary, mergeRecentSearches } from "../.test-build/sync-merge.mjs";
+import { mergeLibrary, mergeRecentItems, mergeRecentSearches } from "../.test-build/sync-merge.mjs";
 const require = createRequire(import.meta.url);
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const track = (id) => ({ id, title: id, artist: "Test", duration: 60 });
@@ -33,7 +33,7 @@ async function harness(name, initial = null) {
   };
   const module = { exports: {} };
   vm.runInNewContext(codes.get(name), { module, exports: module.exports, require, console, Promise, testStorage: storage, testObjectStorage: objectStorage });
-  const store = module.exports[name === "library" ? "useLibrary" : "useRecents"];
+  const store = module.exports[{ library: "useLibrary", recents: "useRecents", recentItems: "useRecentItems" }[name]];
   if (!store.persist.hasHydrated()) await new Promise((resolve) => {
     const off = store.persist.onFinishHydration(() => { off(); resolve(); });
   });
@@ -241,6 +241,34 @@ test("search remove/clear is case-insensitive, versioned and later search wins",
   for (let i = 0; i < 20; i++) s().pushSearch(`q${i}`);
   assert.equal(s().searches.length, 8);
   assert.equal(Object.keys(s().deletionSync.adds).length, 8);
+});
+
+const song = (id) => ({ kind: "song", id, title: id, subtitle: "Test", thumb: "", track: track(id) });
+const ids = (merged) => merged.state.items.map((r) => r.id);
+
+test("Recent searches' played items: remove and clear sync as deletions, playing again brings one back, 20 kept", async () => {
+  const h = await harness("recentItems"), s = h.store.getState;
+  s().add(song("a")); s().add(song("b")); const before = h.snapshot();
+  s().remove("song", "a");
+  assert.deepEqual(ids(mergeRecentItems(h.snapshot(), before)), ["b"]);
+  s().add(song("a"));
+  assert.deepEqual(ids(mergeRecentItems(h.snapshot(), before)), ["a", "b"], "played again, it's back on top");
+  s().clear();
+  assert.deepEqual(ids(mergeRecentItems(h.snapshot(), before)), []);
+  for (let i = 0; i < 25; i++) s().add(song(`s${i}`));
+  assert.equal(s().items.length, 20);
+  assert.equal(Object.keys(s().deletionSync.adds).length, 20);
+});
+
+test("Recent searches' played items: hydration replays removes and clear/add order", async () => {
+  const h = await harness("recentItems"), s = h.store.getState;
+  s().add(song("remove")); const before = h.snapshot();
+  let finish = h.restore(before);
+  s().remove("song", "remove"); await finish();
+  assert.deepEqual(ids(mergeRecentItems(h.snapshot(), before)), []);
+  finish = h.restore(before);
+  s().add(song("before")); s().clear(); s().add(song("after")); await finish();
+  assert.deepEqual(ids(mergeRecentItems(h.snapshot(), before)), ["after"]);
 });
 
 test("search hydration replays removes and clear/add order, not accidental additions", async () => {

@@ -25,7 +25,7 @@ import { validateCloudRows } from "./cloud-payload";
 import { authenticatedUserId, readProfile, sessionInfo } from "./supabase";
 import * as stats from "./stats";
 import { SYNCED_STORES } from "../src/lib/config";
-import { DEVICE_SETTINGS_FIELDS, mergeArtistMeta, mergeLibrary, mergeListening, mergeListeningHistory, mergeRecentSearches, mergeSettings, mergeSyncMeta, stripDeviceSettings } from "./sync-merge";
+import { DEVICE_SETTINGS_FIELDS, mergeArtistMeta, mergeLibrary, mergeListening, mergeListeningHistory, mergeRecentItems, mergeRecentSearches, mergeSettings, mergeSyncMeta, stripDeviceSettings } from "./sync-merge";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 type SbClient = SupabaseClient<any, "public", any>;
@@ -346,6 +346,8 @@ function mergeStore(name: string, local: unknown, remote: unknown): { state: Rec
       return mergeArtistMeta(local, remote);
     case "recent-searches":
       return mergeRecentSearches(local, remote);
+    case "recent-items":
+      return mergeRecentItems(local, remote);
     case "settings":
       return mergeSettings(local, remote, localDevice);
     default:

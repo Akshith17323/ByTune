@@ -25,6 +25,7 @@ export const SYNCED_STORES = [
   "listening-signals",
   "listening-history",
   "artist-meta-cache",
+  "recent-items",
 ] as const;
 
 /**

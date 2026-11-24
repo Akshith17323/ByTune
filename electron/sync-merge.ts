@@ -14,7 +14,7 @@
  */
 
 import { readDeletionSync, joinDeletionSync, compactDeletionSync, mergeDeletionRecords,
-  membershipSurvives, searchKey, deletionKey } from "../src/lib/deletion-sync";
+  membershipSurvives, searchKey, recentKey, deletionKey } from "../src/lib/deletion-sync";
 
 type Envelope = { state?: Record<string, unknown>; version?: number } | null | unknown;
 
@@ -171,6 +171,17 @@ export function mergeRecentSearches(localPayload: Envelope, remotePayload: Envel
   const searches = mergeDeletionRecords<string>(local.searches, remote.searches, am, bm, joined, "searches",
     (q) => typeof q === "string" ? searchKey(q) : "", undefined, 8);
   const state = { ...remote, ...local, searches };
+  return envelope({ ...state, deletionSync: compactDeletionSync(joined, state) }, mergedVersion(localPayload, remotePayload));
+}
+
+/** Recent searches' played and opened items, the same way: newest addition first, 20 kept (stores/recentItems.ts). */
+export function mergeRecentItems(localPayload: Envelope, remotePayload: Envelope): { state: Record<string, unknown>; version: number } {
+  const local = stateOf(localPayload);
+  const remote = stateOf(remotePayload);
+  const am = readDeletionSync(local.deletionSync), bm = readDeletionSync(remote.deletionSync);
+  const joined = joinDeletionSync(am, bm);
+  const items = mergeDeletionRecords<unknown>(local.items, remote.items, am, bm, joined, "recents", recentKey, undefined, 20);
+  const state = { ...remote, ...local, items };
   return envelope({ ...state, deletionSync: compactDeletionSync(joined, state) }, mergedVersion(localPayload, remotePayload));
 }
 

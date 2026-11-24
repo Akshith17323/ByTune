@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mergeLibrary, mergeRecentSearches } from "../.test-build/sync-merge.mjs";
+import { mergeLibrary, mergeRecentItems, mergeRecentSearches } from "../.test-build/sync-merge.mjs";
 import { TOMBSTONE_LIMIT, readDeletionSync, recordDeletionChanges } from "../.test-build/deletion-sync.mjs";
 
 const env = (state, version = 1) => ({ state, version });
@@ -168,4 +168,31 @@ test("recreated playlist cannot inherit children from its deleted generation", (
       deletes: { [key("playlists", "p")]: 20 } }) }));
   const old = env(lib({ playlists: [{ id: "p", name: "Old", tracks: [track("old")], createdAt: 1 }] }));
   assert.deepEqual(mergeLibrary(fresh, old, {}).state.playlists[0].tracks.map((t) => t.id), ["new"]);
+});
+
+const recent = (kind, id) => ({ kind, id, title: `t-${id}`, subtitle: "A", thumb: "", ...(kind === "song" ? { track: track(id, { thumb: "", duration: 60 }) } : {}) });
+const recentIds = (merged) => merged.state.items.map((r) => `${r.kind}:${r.id}`);
+
+test("recent searches from two computers merge newest first, and a removal on one wins", () => {
+  // This computer played "a" and removed "b"; the other opened album "c" later and still has "b".
+  const am = readDeletionSync({ schema: 1, clock: 300, adds: { [key("recents", "song:a")]: 100 }, deletes: { [key("recents", "song:b")]: 300 } });
+  const bm = readDeletionSync({ schema: 1, clock: 400, adds: { [key("recents", "song:b")]: 50, [key("recents", "album:c")]: 400 } });
+  const merged = mergeRecentItems(env({ items: [recent("song", "a")], deletionSync: am }), env({ items: [recent("album", "c"), recent("song", "b")], deletionSync: bm }));
+  assert.deepEqual(recentIds(merged), ["album:c", "song:a"]);
+});
+
+test("clearing recent searches on one computer clears what another computer still has", () => {
+  const am = readDeletionSync({ schema: 1, clock: 500, clears: { recents: 500 } });
+  const bm = readDeletionSync({ schema: 1, clock: 200, adds: { [key("recents", "song:x")]: 200 } });
+  const merged = mergeRecentItems(env({ items: [], deletionSync: am }), env({ items: [recent("song", "x")], deletionSync: bm }));
+  assert.deepEqual(merged.state.items, []);
+  assert.equal(readDeletionSync(merged.state.deletionSync).clears.recents, 500, "the clear itself survives the merge");
+});
+
+test("recent searches keep the newest 20 after a merge", () => {
+  const adds = {}, items = [];
+  for (let i = 0; i < 25; i++) { adds[key("recents", `song:s${i}`)] = 100 + i; items.push(recent("song", `s${i}`)); }
+  const merged = mergeRecentItems(env({ items, deletionSync: readDeletionSync({ schema: 1, adds }) }), env({ items: [] }, 0));
+  assert.equal(merged.state.items.length, 20);
+  assert.equal(merged.state.items[0].id, "s24");
 });
