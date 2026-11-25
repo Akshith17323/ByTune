@@ -24,7 +24,7 @@ export const SYNCED_STORES = [
   "recent-searches",
   "listening-signals",
   "listening-history",
-  "artist-meta-cache",
+  // Not "artist-meta-cache": a lookup cache every device refills itself.
   "recent-items",
 ] as const;
 

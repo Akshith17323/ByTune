@@ -274,23 +274,6 @@ export function mergeListeningHistory(localPayload: Envelope, remotePayload: Env
 }
 
 /* ------------------------------------------------------------------ */
-/* Artist identity cache — union by name, freshest resolution wins      */
-/* ------------------------------------------------------------------ */
-
-export function mergeArtistMeta(localPayload: Envelope, remotePayload: Envelope): { state: Record<string, unknown>; version: number } {
-  const local = stateOf(localPayload);
-  const remote = stateOf(remotePayload);
-  const a = (local.byName ?? {}) as Record<string, { resolvedAt?: number }>;
-  const b = (remote.byName ?? {}) as Record<string, { resolvedAt?: number }>;
-  const byName: Record<string, { resolvedAt?: number }> = {};
-  for (const [name, meta] of [...Object.entries(a), ...Object.entries(b)]) {
-    const cur = byName[name];
-    if (!cur || (meta?.resolvedAt ?? 0) > (cur.resolvedAt ?? 0)) byName[name] = meta;
-  }
-  return envelope({ ...remote, ...local, byName }, mergedVersion(localPayload, remotePayload));
-}
-
-/* ------------------------------------------------------------------ */
 /* sync-meta — merge the running session's mirror with the disk copy   */
 /* ------------------------------------------------------------------ */
 

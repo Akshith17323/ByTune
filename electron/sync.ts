@@ -25,17 +25,24 @@ import { validateCloudRows } from "./cloud-payload";
 import { authenticatedUserId, readProfile, sessionInfo } from "./supabase";
 import * as stats from "./stats";
 import { SYNCED_STORES } from "../src/lib/config";
-import { DEVICE_SETTINGS_FIELDS, mergeArtistMeta, mergeLibrary, mergeListening, mergeListeningHistory, mergeRecentItems, mergeRecentSearches, mergeSettings, mergeSyncMeta, stripDeviceSettings } from "./sync-merge";
+import { DEVICE_SETTINGS_FIELDS, mergeLibrary, mergeListening, mergeListeningHistory, mergeRecentItems, mergeRecentSearches, mergeSettings, mergeSyncMeta, stripDeviceSettings } from "./sync-merge";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 type SbClient = SupabaseClient<any, "public", any>;
 
 const PUSH_DEBOUNCE_MS = 10_000;
+/** Listening data (plays, Replay, taste, recents) goes up in one batch per window: every cloud request costs log volume. */
+const LISTENING_PUSH_MS = 15 * 60_000;
 const RETRY_MS = 30_000;
 
 let clientRef: (() => SbClient | null) | null = null;
 let notifyRestored: ((stores: string[], seq: number) => void) | null = null;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Listening stores waiting for the shared batch upload, and its timer. */
+const batch = new Set<string>();
+let batchTimer: ReturnType<typeof setTimeout> | null = null;
+/** JSON of what this device last uploaded per store: an unchanged store is not sent again. */
+const uploaded = new Map<string, string>();
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let lastSyncAt: number | null = null;
 let lastError: string | null = null;
@@ -112,6 +119,8 @@ function saveMeta(): void {
 export function resetSyncState(userId?: string): void {
   for (const timer of timers.values()) clearTimeout(timer);
   timers.clear();
+  clearBatch();
+  uploaded.clear();
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
   meta = { stores: {}, lastUserId: userId };
@@ -161,7 +170,7 @@ export function syncStatus(): {
     ? "syncing"
     : lastError
       ? "error"
-      : timers.size > 0
+      : timers.size > 0 // a waiting listening batch is routine, not "pending"
         ? "pending"
         : "idle";
   return {
@@ -171,7 +180,7 @@ export function syncStatus(): {
     restoredStores,
     state,
     lastError,
-    pending: timers.size,
+    pending: timers.size + batch.size,
   };
 }
 
@@ -182,19 +191,56 @@ export function noteLocalWrite(name: string): void {
   const m = storeMeta(name);
   meta.stores[name] = { ...m, changedAt: Date.now() };
   if (m.changedAt <= m.syncedAt) saveMeta(); // clean → dirty: the edge the next boot must see
-  schedulePush(name);
+  schedulePush(name, isQuickChange(name));
 }
 
-function schedulePush(name: string, delayMs = PUSH_DEBOUNCE_MS): void {
+/** Settings and library edits beyond recently played go up quickly; the rest is listening data. */
+function isQuickChange(name: string): boolean {
+  if (name === "settings") return true;
+  if (name !== "library") return false;
+  const last = uploaded.get(name);
+  const data = persist.readData(name);
+  if (last === undefined || data == null) return true;
+  const core = (body: unknown): string => JSON.stringify(withoutKey(body, "history"));
+  return core(stripForUpload(name, data)) !== core(JSON.parse(last));
+}
+
+/**
+ * A quick change uploads 10 s after the last edit. Listening data joins one shared batch that
+ * goes up in a single request LISTENING_PUSH_MS after it opened; later songs never push it out,
+ * and a quick change takes its store out of the batch. Unsent changes are safe meanwhile:
+ * noteLocalWrite has already marked the store dirty on disk.
+ */
+function schedulePush(name: string, quick: boolean): void {
+  if (!quick) {
+    if (timers.has(name)) return; // a quick upload of this store is already on its way
+    batch.add(name);
+    if (!batchTimer) {
+      batchTimer = setTimeout(() => {
+        batchTimer = null;
+        const names = [...batch];
+        batch.clear();
+        void serializeData(() => pushStores(names)).catch((err) => onSyncFailure(err));
+      }, LISTENING_PUSH_MS);
+    }
+    return;
+  }
+  if (batch.delete(name) && batch.size === 0) clearBatch();
   const prev = timers.get(name);
   if (prev) clearTimeout(prev);
   timers.set(
     name,
     setTimeout(() => {
       timers.delete(name);
-      void serializeData(() => pushStore(name)).catch((err) => onSyncFailure(err, name));
-    }, delayMs)
+      void serializeData(() => pushStores([name])).catch((err) => onSyncFailure(err, name));
+    }, PUSH_DEBOUNCE_MS)
   );
+}
+
+function clearBatch(): void {
+  if (batchTimer) clearTimeout(batchTimer);
+  batchTimer = null;
+  batch.clear();
 }
 
 /** A failed push never drops the change — surface it and retry later. */
@@ -342,8 +388,6 @@ function mergeStore(name: string, local: unknown, remote: unknown): { state: Rec
       return mergeListening(local, remote);
     case "listening-history":
       return mergeListeningHistory(local, remote);
-    case "artist-meta-cache":
-      return mergeArtistMeta(local, remote);
     case "recent-searches":
       return mergeRecentSearches(local, remote);
     case "recent-items":
@@ -368,6 +412,7 @@ async function backupsDir(): Promise<string> {
  * stale copy back over freshly restored data.
  */
 async function writeLocalStore(name: string, data: unknown): Promise<void> {
+  uploaded.delete(name); // replaced from the cloud: no longer what this device last sent
   await persist.writeData(name, data);
   if (name === "listening-history") stats.reloadStore();
 }
@@ -394,21 +439,54 @@ async function backupStore(name: string, data: unknown): Promise<void> {
   }
 }
 
-async function pushStore(name: string, sb?: SbClient, userId?: string): Promise<void> {
+/** Each store's cloud update time from a timestamps-only read; unknown and unorderable rows are left out. */
+function cloudTimes(rows: unknown): Map<string, number> {
+  if (!Array.isArray(rows)) throw new Error("Invalid cloud backup data.");
+  const out = new Map<string, number>();
+  for (const row of rows as Array<{ store_name?: unknown; updated_at?: unknown } | null>) {
+    const name = row?.store_name;
+    const at = typeof row?.updated_at === "string" ? Date.parse(row.updated_at) : NaN;
+    if (typeof name === "string" && isSyncedStore(name) && !out.has(name) && Number.isFinite(at)) out.set(name, at);
+  }
+  return out;
+}
+
+const pushStore = (name: string, sb?: SbClient, userId?: string): Promise<void> => pushStores([name], sb, userId);
+
+/** Upload stores in one request (all or none land); a store with nothing new for the cloud is only marked in sync. */
+async function pushStores(names: string[], sb?: SbClient, userId?: string): Promise<void> {
   const sbc = sb ?? clientRef?.();
   // Cloud writes must act as a live, verified identity — never the stale
   // profile fallback (which can outlive a failed sign-in or an expiry).
   const uid = userId ?? authenticatedUserId();
   if (!sbc || !uid) return;
-  const data = persist.readData(name);
-  if (data == null) return;
-  const { error } = await sbc.from("user_data").upsert(
-    { user_id: uid, store_name: name, payload: stripForUpload(name, data), updated_at: new Date().toISOString() },
-    { onConflict: "user_id,store_name" }
-  );
-  if (error) throw new Error(error.message);
-  const m = storeMeta(name);
-  meta.stores[name] = { syncedAt: Date.now(), changedAt: Date.now() };
+  const stamp = new Date().toISOString();
+  const rows: { user_id: string; store_name: string; payload: unknown; updated_at: string }[] = [];
+  const sent = new Map<string, string>();
+  for (const name of names) {
+    const data = persist.readData(name);
+    if (data == null) continue;
+    const payload = stripForUpload(name, data);
+    const json = JSON.stringify(payload);
+    if (uploaded.get(name) === json) {
+      // Nothing the cloud keeps changed (only downloads or device-only fields): already in sync.
+      const m = storeMeta(name);
+      meta.stores[name] = { ...m, changedAt: m.syncedAt };
+      continue;
+    }
+    rows.push({ user_id: uid, store_name: name, payload, updated_at: stamp });
+    sent.set(name, json);
+  }
+  if (rows.length > 0) {
+    const { error } = await sbc.from("user_data").upsert(rows.length === 1 ? rows[0] : rows, { onConflict: "user_id,store_name" });
+    if (error) throw new Error(error.message);
+  }
+  const at = Date.parse(stamp);
+  for (const [name, json] of sent) {
+    uploaded.set(name, json);
+    // An edit made while this upload was on its way isn't in it: it stays unsent.
+    meta.stores[name] = { syncedAt: at, changedAt: Math.max(at, storeMeta(name).changedAt) };
+  }
   saveMeta();
   lastSyncAt = Date.now();
   lastError = null;
@@ -433,15 +511,16 @@ export async function syncNowExclusive(): Promise<{ pushed: string[]; pulled: st
   // Track committed local changes separately from successful cloud uploads.
   const restored = new Set<string>();
   try {
+    // Timestamps first: a store's data is downloaded only when this sync needs it.
+    const { data: stamps, error } = await sbc
+      .from("user_data")
+      .select("store_name,updated_at")
+      .eq("user_id", userId);
+    if (error) throw new Error("Cloud backup could not be read.");
+    const cloudAt = cloudTimes(stamps);
     // Merge, never clobber: the in-memory mirror is authoritative for this
     // session, and reloading it from disk verbatim would roll changedAt back
     // for stores edited since the last meta save.
-    const { data: rows, error } = await sbc
-      .from("user_data")
-      .select("store_name,payload,updated_at")
-      .eq("user_id", userId);
-    if (error) throw new Error("Cloud backup could not be read.");
-    const validatedRows = validateCloudRows(rows, true);
     meta = mergeSyncMeta(loadMeta(), meta);
     if (meta.lastUserId && meta.lastUserId !== userId) {
       // Account switch — wipe local account-owned stores so A's data can
@@ -456,9 +535,32 @@ export async function syncNowExclusive(): Promise<{ pushed: string[]; pulled: st
         restored.add(name);
         delete meta.stores[name];
       }
+      uploaded.clear();
     }
     meta.lastUserId = userId;
     saveMeta();
+
+    // Replay's seconds still in memory are a local change too.
+    stats.flushSync();
+    // A store neither side changed needs nothing. Every other cloud copy is read: to restore,
+    // to merge, or as the backup taken before a push overwrites it.
+    const wanted = [...cloudAt]
+      .filter(([name, at]) => {
+        const m = storeMeta(name);
+        return persist.readData(name) == null || at > m.syncedAt || m.changedAt > m.syncedAt;
+      })
+      .map(([name]) => name);
+    let rows: unknown = [];
+    if (wanted.length > 0) {
+      const res = await sbc
+        .from("user_data")
+        .select("store_name,payload,updated_at")
+        .eq("user_id", userId)
+        .in("store_name", wanted);
+      if (res.error) throw new Error("Cloud backup could not be read.");
+      rows = res.data;
+    }
+    const validatedRows = validateCloudRows(rows, true);
 
     const cloud = new Map<string, { payload: unknown; updatedAt: number; sanitized: boolean }>();
     for (const row of validatedRows) {
@@ -480,6 +582,8 @@ export async function syncNowExclusive(): Promise<{ pushed: string[]; pulled: st
       const local = persist.readData(name);
       const m = storeMeta(name);
       const remoteRow = cloud.get(name);
+      // A cloud copy this sync didn't need: unchanged on both sides (a later local edit has its own push waiting).
+      if (!remoteRow && cloudAt.has(name) && !wanted.includes(name)) continue;
       const remote = remoteRow ? { payload: remoteRow.payload, updatedAt: remoteRow.updatedAt } : undefined;
       const cloudHealed = remoteRow?.sanitized === true;
       // A store that has never been synced but has local data counts as
@@ -519,8 +623,7 @@ export async function syncNowExclusive(): Promise<{ pushed: string[]; pulled: st
         const next = mergedEnvelope ?? (remote.updatedAt > m.syncedAt ? remote.payload : local);
         await writeLocalStore(name, next);
         restored.add(name);
-        await pushStore(name, sbc, userId);
-        meta.stores[name] = { syncedAt: Date.now(), changedAt: Date.now() };
+        await pushStore(name, sbc, userId); // records the upload, keeping any edit made meanwhile unsent
         merged.push(name);
         continue;
       }
@@ -559,9 +662,8 @@ async function backupNowExclusive(): Promise<void> {
   const sbc = clientRef?.();
   const userId = authenticatedUserId();
   if (!sbc || !userId) throw new Error("Sign in first.");
-  for (const name of SYNCED_STORES) {
-    await pushStore(name, sbc, userId);
-  }
+  uploaded.clear(); // asked for: send every store even if this device sent the same before
+  await pushStores([...SYNCED_STORES], sbc, userId);
   lastSyncAt = Date.now();
   lastError = null;
 }
@@ -613,6 +715,7 @@ export async function flushPending(): Promise<void> {
   }
   for (const [, t] of timers) clearTimeout(t);
   timers.clear();
+  clearBatch();
   try {
     if (sessionInfo().userId) await syncNow();
   } catch (err) {

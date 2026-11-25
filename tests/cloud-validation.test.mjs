@@ -22,7 +22,12 @@ async function fixture(rows) {
   const module = { exports: {} };
   vm.runInNewContext(outputFiles[0].text, { module, exports: module.exports, writes, Buffer, console, setTimeout, clearTimeout,
     require: n => n === "electron" ? { app: { getPath: () => { throw new Error("Unexpected filesystem access"); } } } : require(n) });
-  module.exports.bindClient(() => ({ from: () => ({ select: () => ({ eq: async () => ({ data: rows, error: null }) }) }) }));
+  // Every read returns the same row objects; `.in` narrows them to the asked-for stores.
+  const query = (names) => ({
+    in: (_column, list) => query(list),
+    then: (ok, fail) => Promise.resolve({ data: names ? rows.filter(r => names.includes(r?.store_name)) : rows, error: null }).then(ok, fail),
+  });
+  module.exports.bindClient(() => ({ from: () => ({ select: () => ({ eq: () => query(null) }) }) }));
   return { api: module.exports, writes };
 }
 const row = (payload, store_name = "library") => ({ store_name, payload, updated_at: "2026-01-01T00:00:00Z" });

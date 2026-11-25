@@ -78,8 +78,8 @@ npm run build      # or: npm run dist   for the installer
 | **Guest** | Creates only a local profile marker — no network. Data lives in `%APPDATA%/bytune-desktop` (userData), which the NSIS installer does **not** delete on uninstall (`deleteAppDataOnUninstall: false`). |
 | **Reinstall as guest** | The app distinguishes a reinstall from a normal launch via a marker file in the *install directory* (wiped on uninstall) while the data in *userData* survives → it shows **"Guest account found — continue?"**. |
 | **Guest → account** | Signing in later keeps all local data and merges it into the account on the first sync. Nothing is deleted. |
-| **Signed-in sync** | Store writes push to the cloud ~10 s after they happen; sign-in pulls cloud data (auto-restore on a fresh PC). On conflict, newest wins and **the losing version is backed up to `userData/data/backups/` first** — a sync can never silently destroy data. |
-| **Secrets** | Supabase session tokens are encrypted with Windows DPAPI (`safeStorage`) in the local `auth` store, same as the YouTube cookie. The cookie, downloads and the local-library cache are never uploaded. |
+| **Signed-in sync** | Settings, likes and playlist edits push to the cloud ~10 s after they happen; listening data (recently played, Replay, taste, recent searches and items) goes up together in one request every 15 minutes, and everything waiting goes up on quit. A store with nothing new for the cloud is not sent. A sync reads the cloud's timestamps first and downloads only the stores it needs; sign-in pulls cloud data (auto-restore on a fresh PC). On conflict, newest wins and **the losing version is backed up to `userData/data/backups/` first** — a sync can never silently destroy data. |
+| **Secrets** | Supabase session tokens are encrypted with Windows DPAPI (`safeStorage`) in the local `auth` store, same as the YouTube cookie. The cookie, downloads, the local-library cache and the artist photo cache are never uploaded. |
 
 ## Testing checklist
 

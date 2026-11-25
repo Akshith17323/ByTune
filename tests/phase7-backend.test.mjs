@@ -43,7 +43,9 @@ function fixture() {
         select: () => ({ eq: (_field, id) => {
           if (table === "profiles") return { maybeSingle: async () => ({ data: null, error: null }) };
           calls.push({ readUser: id });
-          return Promise.resolve({ data: rows, error: null });
+          // Sync reads timestamps first, then `.in(...)` the stores it needs.
+          const result = (names) => ({ data: names && Array.isArray(rows) ? rows.filter((r) => names.includes(r?.store_name)) : rows, error: null });
+          return { in: async (_column, names) => result(names), then: (ok, fail) => Promise.resolve(result(null)).then(ok, fail) };
         } }),
         insert: async () => ({ error: null }),
         async upsert(value) {
@@ -461,7 +463,8 @@ test("account-switch sync reports all cleared stores once, even after a later re
     h.rows([row("library", library("remote")), row("settings", envelope({ crossfadeSeconds: 4 }))]);
     h.failWrite("settings");
     await assert.rejects(h.sync.syncNow(), /disk failed/);
-    assert.deepEqual(h.events, [{ stores: ["library", "settings", "recent-searches", "listening-signals", "listening-history", "artist-meta-cache", "recent-items"], seq: 1 }]);
+    // The artist photo cache isn't synced; the account transition scopes it per account instead.
+    assert.deepEqual(h.events, [{ stores: ["library", "settings", "recent-searches", "listening-signals", "listening-history", "recent-items"], seq: 1 }]);
     assert.equal(h.disk.readData("library").state.liked[0].id, "remote");
   } finally { await h.close(); }
 });

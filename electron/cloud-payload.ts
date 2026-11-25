@@ -201,23 +201,6 @@ export function validateCloudPayload(name: string, payload: unknown): boolean {
     if (state.version !== undefined && !timestamp(state.version)) { state.version = 0; sanitized = true; }
   } else if (name === "listening-history") {
     sanitized = sanitizeHistoryBuckets(state) || sanitized;
-  } else if (name === "artist-meta-cache") {
-    // Artist name → YouTube page id + photo. Bounded, and a hostile entry can
-    // only ever point at a non-web thumb (stripped) or a navigation id.
-    if (state.byName !== undefined) {
-      const before = JSON.stringify(state.byName);
-      const entries = object(state.byName) ? Object.entries(state.byName) : [];
-      const clean: Record<string, any> = {};
-      for (const [name, meta] of entries.slice(0, 400)) {
-        if (!id(name) || !object(meta) || !id(meta.id)) continue;
-        if (typeof meta.resolvedAt !== "number" || !Number.isFinite(meta.resolvedAt)) continue;
-        if (meta.thumb != null && typeof meta.thumb !== "string") continue;
-        if (typeof meta.thumb === "string" && meta.thumb !== "" && !artworkUrlOk(meta.thumb)) meta.thumb = "";
-        clean[name] = { id: meta.id, thumb: meta.thumb ?? null, resolvedAt: meta.resolvedAt };
-      }
-      state.byName = clean;
-      sanitized = JSON.stringify(clean) !== before;
-    }
   } else if (name === "settings") {
     for (const [key, v] of Object.entries(state)) {
       // Device-owned fields must never arrive from the cloud: strip them so a
