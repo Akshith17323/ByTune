@@ -290,15 +290,15 @@ Run the installer, launch ByTune, and pick **Continue as guest** (data stays on 
 
 ### Verify your download
 
-Every release asset has a published SHA-256 checksum. Check yours against the list below (current as of **v1.2.0**):
+Every release asset has a published SHA-256 checksum. Check yours against the list below (current as of **v1.2.1**):
 
 | Asset | SHA-256 |
 |---|---|
-| `ByTune-Setup.exe` | `5017cdceecfbdcd612c8048bf90588625d6dafd6e829649379fc561559f37e96` |
-| `ByTune-1.2.0-arm64.dmg` | `3e4aba8112e8d24cbb34a345f149499dde69efe46a403b7221aca788f763abff` |
-| `ByTune-1.2.0-arm64.zip` | `4260178244c2678417ac4e6d42007d9c38d968efda968af5fafa6ac98406c8b1` |
-| `ByTune-1.2.0-x64.dmg` | `02a9dff55a8013b8adc9059fe70d2d8b1fdf6dd4f0643c09614d187440e1d697` |
-| `ByTune-1.2.0-x64.zip` | `58be86527de31e68e1a1410100e19f20fcab2c6aaa1164a9df3f1fca1492abaf` |
+| `ByTune-Setup.exe` | `548352b19fc5718e23c03f808e8d3d25bd2b1ac7eb4d3c0fe615453a203e112c` |
+| `ByTune-1.2.1-arm64.dmg` | `536491441035c7e249ddf0ea366371419906f584fb74a8c57318134619d01fce` |
+| `ByTune-1.2.1-arm64.zip` | `dc4854663a9e3952558ae1ee43cdcd98658e04ca50e7619506b6f3d91bc0faf1` |
+| `ByTune-1.2.1-x64.dmg` | `e8ea5049db98ea38f530711425ced21142e99e72ca32739d6de018c909d00b9f` |
+| `ByTune-1.2.1-x64.zip` | `b16b32690fac265466cc4366df19db7e427ca8ee0e0b90f18ec1f72fed3fab04` |
 
 ```powershell
 # Windows (PowerShell)
