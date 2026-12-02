@@ -31,6 +31,11 @@ import { buildTrayMenu, closeAction } from "./close-to-tray";
 import { placeOnScreen, readWindowState } from "./window-state";
 import { getWindowActivity, hideWindow, trackWindowActivity } from "./window-activity";
 import type { Track } from "../src/types";
+import { Agent, setGlobalDispatcher } from "undici";
+
+// Every fetch in this process may take up to 64 KB of response headers. Node stops at 16 KB, and on
+// 2026-12-02 YouTube's pages started sending about 17 KB, which broke search and playback for everyone.
+setGlobalDispatcher(new Agent({ maxHeaderSize: 64 * 1024 }));
 
 const isDev = !!process.env.VITE_DEV_SERVER_URL;
 const isMac = process.platform === "darwin";

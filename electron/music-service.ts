@@ -145,14 +145,19 @@ async function createSession(): Promise<any> {
   };
   const [poToken, gl] = await Promise.all([mintToken(), servedMarket(bootstrap, market.country)]);
 
-  // Phase 3: the real session, with visitor data + PO token attached.
-  const yt = await Innertube.create({
-    retrieve_player: true,
+  // Phase 3: the real session, with visitor data + PO token attached. The player script is optional:
+  // streams come from clients with plain URLs, so failing to fetch it (2026-12-02: YouTube's headers
+  // outgrew Node's limit) mustn't take search and playback down with it.
+  const options = {
     enable_session_cache: false,
     visitor_data: visitorData,
     po_token: poToken,
     location: gl,
     lang: displayLanguage(),
+  };
+  const yt = await Innertube.create({ ...options, retrieve_player: true }).catch((err: unknown) => {
+    console.warn("[bytune] player script unavailable, continuing without it:", err instanceof Error ? err.message : err);
+    return Innertube.create({ ...options, retrieve_player: false });
   });
   (yt as any).__visitorData = visitorData;
   (yt as any).__poToken = poToken;

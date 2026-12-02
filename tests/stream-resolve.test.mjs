@@ -25,7 +25,7 @@ const FORMATS = {
 };
 
 let code = null;
-async function load({ offered = [251, 140], localTracks = {} } = {}) {
+async function load({ offered = [251, 140], localTracks = {}, playerFails = false } = {}) {
   code ??= build({
     stdin: {
       contents: `export * as music from "./electron/music-service"; export * as downloads from "./electron/downloads";`,
@@ -36,7 +36,7 @@ async function load({ offered = [251, 140], localTracks = {} } = {}) {
     bundle: true, platform: "node", format: "cjs", write: false,
     external: ["electron", "youtubei.js", "./po-token", "./market", "./local-library", "./lyrics", "./artwork", "./ytm"],
   }).then((r) => r.outputFiles[0].text);
-  const s = { offered, calls: [], fetched: [], n: 0, downloadRanges: [], breakAt: 0, hang: false };
+  const s = { offered, calls: [], fetched: [], n: 0, downloadRanges: [], breakAt: 0, hang: false, creates: [] };
   const yt = {
     session: { context: { client: { visitorData: "visitor", gl: "US", hl: "en" } } },
     // One InnerTube answer per call; every URL is new, so a body fetched shows which answer it came from.
@@ -53,7 +53,16 @@ async function load({ offered = [251, 140], localTracks = {} } = {}) {
   };
   const stubs = {
     electron: { app: { getLocaleCountryCode: () => "US", getLocale: () => "en-US", isPackaged: true, getPath: () => os.tmpdir() } },
-    "youtubei.js": { Innertube: { create: async () => yt } },
+    "youtubei.js": {
+      Innertube: {
+        // `playerFails`: fetching YouTube's player script dies the way it did on 2026-12-02 (headers over 16 KB).
+        create: async (opts) => {
+          s.creates.push(Boolean(opts?.retrieve_player));
+          if (playerFails && opts?.retrieve_player) throw new TypeError("fetch failed");
+          return yt;
+        },
+      },
+    },
     "./po-token": { getPoToken: async () => "po", invalidatePoToken() {} },
     "./market": { resolveMarket: () => ({ country: "US", source: "test" }), DEFAULT_MARKET: "US", rejectsMarket: () => false },
     "./local-library": { localTrackById: (id) => localTracks[id] ?? null },
@@ -91,6 +100,13 @@ async function load({ offered = [251, 140], localTracks = {} } = {}) {
   });
   return { ...module.exports, s };
 }
+
+test("a player script that can't be fetched doesn't stop songs from resolving", async () => {
+  const { music, s } = await load({ playerFails: true });
+  const stream = await music.resolveStream(ID);
+  assert.equal(stream.itag, 251, "VISIONOS's plain URLs need no player");
+  assert.deepEqual(s.creates, [false, true, false], "bootstrap, the session with the player, then the same one without it");
+});
 
 test("retryStream drops the song's cached renditions and starts from the next client", async () => {
   const { music, s } = await load();
