@@ -14,6 +14,15 @@
 
 ---
 
+## What's new in v1.3.1
+
+- Artist pages show up to 20 top songs in a horizontal list. Open a recent album or single from its release card, and find the artist bio at the bottom.
+- Search, Recent searches, and the artist card use standalone artist photos. Artist pages can show animated artwork and wordmarks where available.
+- **Clear recent searches** now sits at the end of the history list.
+- Lyrics prefer word timing, then line timing, then plain text. YouTube Music can also supply line timings where available.
+
+[Release notes](https://github.com/rishiteja21/ByTune/releases/tag/v1.3.1) · [Download v1.3.1](#download-the-app)
+
 ## What is ByTune?
 
 ByTune is a desktop music player for Windows, macOS and Linux, built with Electron, React and TypeScript. It streams YouTube Music's public catalog without a Google sign-in, plays your own files (MP3, M4A/AAC, FLAC, WAV, OGG and Opus) in the same library, and wraps both in a proper desktop player: one queue, word-synced lyrics, playlists, a mini player, listening stats and keyboard shortcuts.
@@ -81,7 +90,7 @@ The mini player is a real picture-in-picture window: always on top, resizable, w
 
 ![ByTune synchronized lyrics interface with the current word highlighted](docs/screenshots/lyrics.jpg)
 
-Lyrics open in the main view or the fullscreen player, highlight the current word, auto-scroll, and let you click any line to seek there. ByTune asks 13 lyric sources, including LRCLIB and Musixmatch, and takes the highest-ranked one that has timing: word by word when that source has it, line by line otherwise. You can nudge the timing per song, and the app always shows which source it used.
+Lyrics open in the main view or the fullscreen player, highlight the current word, auto-scroll, and let you click any line to seek there. ByTune asks 13 lyric sources, including LRCLIB and Musixmatch, and prefers word timing, then line timing, then plain text. You can nudge the timing per song, and the app always shows which source it used.
 
 ### Search
 
@@ -135,6 +144,7 @@ Streaming and download quality, a 10-band equalizer, volume leveling and the out
 | Open source (GPL-3.0) | ✅ |
 | Streaming from YouTube Music (no Google sign-in) | ✅ |
 | Search (songs / videos / albums / artists / playlists) | ✅ |
+| Artist pages with top songs, recent releases and artist artwork | ✅ |
 | Word- or line-synced lyrics from 13 sources, with click-to-seek | ✅ |
 | Rooms: listen together with up to 10 people, you included | ✅ (free Google sign-in) |
 | Spotify playlist import (public link or a list of songs) | ✅ |
@@ -268,13 +278,19 @@ From [bytune.space/download](https://bytune.space/download) or this repository's
 
 ### Download the app
 
-**Windows 10/11 (64-bit)** — grab the installer from the latest release:
+Choose a package from [ByTune v1.3.1](https://github.com/rishiteja21/ByTune/releases/tag/v1.3.1).
 
-**[Download ByTune-Setup.exe](https://github.com/rishiteja21/ByTune/releases/latest/download/ByTune-Setup.exe)** ← always points at the newest build
+| Platform | Download |
+|---|---|
+| Windows 10/11, x64 | [Installer](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/ByTune-Setup.exe) |
+| macOS 13+, Apple Silicon | [DMG](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/ByTune-1.3.1-arm64.dmg) · [ZIP](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/ByTune-1.3.1-arm64.zip) |
+| macOS 13+, Intel | [DMG](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/ByTune-1.3.1-x64.dmg) · [ZIP](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/ByTune-1.3.1-x64.zip) |
+| Linux, x64 | [AppImage](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/ByTune-x86_64.AppImage) · [DEB](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/bytune_1.3.1_amd64.deb) · [RPM](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/bytune-1.3.1.x86_64.rpm) |
+| Linux, ARM64 | [AppImage](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/ByTune-arm64.AppImage) · [DEB](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/bytune_1.3.1_arm64.deb) · [RPM](https://github.com/rishiteja21/ByTune/releases/download/v1.3.1/bytune-1.3.1.aarch64.rpm) |
 
-Also available on the [download page](https://bytune.space/download) and the [releases page](https://github.com/rishiteja21/ByTune/releases). The installer is about 113 MB and by default installs for your user account, without admin rights. If SmartScreen warns on the first run, choose **More info**, then **Run anyway**.
+On **Windows**, the installer is about 113 MB and installs for your user account by default, without admin rights. If SmartScreen warns on the first run, choose **More info**, then **Run anyway**.
 
-**macOS 13 Ventura or later (Apple Silicon & Intel)** — download the DMG for your Mac from the [releases page](https://github.com/rishiteja21/ByTune/releases) or the [download page](https://bytune.space/download): `-arm64` for Apple Silicon (M1 and newer), `-x64` for Intel. Not sure which you have? Apple menu → **About This Mac**: "Chip: Apple M…" is Apple Silicon, "Processor: …Intel…" is Intel. Open the DMG and drag **ByTune** into **Applications**.
+On **macOS**, check **Apple menu → About This Mac**. An Apple **Chip** means you need the Apple Silicon build. An Intel **Processor** means you need the Intel build. Open the DMG or extract the ZIP, then drag **ByTune** into **Applications**.
 
 The app isn't notarized by Apple yet, so macOS blocks the first launch once:
 
@@ -289,7 +305,7 @@ xattr -cr /Applications/ByTune.app
 
 To build it yourself, `npm run dist:mac` produces `ByTune-<version>-arm64.dmg` / `ByTune-<version>-x64.dmg` in `release/`. Signing and notarization steps live in [MAC_BUILD_AND_SIGNING.md](MAC_BUILD_AND_SIGNING.md), the distribution checklist in [DISTRIBUTION.md](DISTRIBUTION.md), and current caveats in [MAC_KNOWN_LIMITATIONS.md](MAC_KNOWN_LIMITATIONS.md).
 
-**Linux (64-bit: x86-64 and ARM64)** — download from the [releases page](https://github.com/rishiteja21/ByTune/releases) the package for your system (`amd64` / `x86_64` for most PCs, `arm64` / `aarch64` for ARM):
+On **Linux**, pick the format for your distribution. Use `amd64` or `x86_64` on x64 computers, and `arm64` or `aarch64` on ARM computers.
 
 - **Debian, Ubuntu, Linux Mint, Pop!_OS:** the `.deb`, then `sudo apt install ./bytune_<version>_amd64.deb`
 - **Fedora, RHEL, openSUSE:** the `.rpm`, then `sudo dnf install ./bytune-<version>.x86_64.rpm` (openSUSE: `sudo zypper install …`)
@@ -300,21 +316,21 @@ Run the installer, launch ByTune, and pick **Continue as guest** (data stays on 
 
 ### Verify your download
 
-Every release asset has a published SHA-256 checksum. Check yours against the list below (current as of **v1.3.0**):
+Compare your file against the SHA-256 checksum for [ByTune v1.3.1](https://github.com/rishiteja21/ByTune/releases/tag/v1.3.1).
 
 | Asset | SHA-256 |
 |---|---|
-| `ByTune-Setup.exe` | `754a86e4c6d888ed76f04461284fd54829c0336aa805ed913e4e716fae8d55d5` |
-| `ByTune-1.3.0-arm64.dmg` | `edd4973c406fb85d5a9409327ad7ffc632f4dac644a8f94dc686eb08ffbc35d7` |
-| `ByTune-1.3.0-arm64.zip` | `4c9eb057a3465962fd0278d14744cb98ecf46e1ca0af1a83d0548588de4c4aa9` |
-| `ByTune-1.3.0-x64.dmg` | `f6a7440550109d2266785805c7c67a3d279914739129fce2a5136fbfacd45235` |
-| `ByTune-1.3.0-x64.zip` | `f77b7d46838aff700d74fdc1a77376a733bd0f47e3e113cf58b36cdc734afb49` |
-| `ByTune-x86_64.AppImage` | `ced587a3079952210ed4c3cfe4fc156ac2eac210393455dbf4fa6c23e7eed65d` |
-| `ByTune-arm64.AppImage` | `8fb028be47b0e20a00f5ab6807b59b545d93cbfdd42cba127ebabc7a4fecd53b` |
-| `bytune_1.3.0_amd64.deb` | `7bb927c6dcf33f8ca2d2208f3115b16a8768ca7e2e335bf90e8b7e2de8f29552` |
-| `bytune_1.3.0_arm64.deb` | `5f41548b8b864972ce058194f66dc3dd98e59a34026e2c90188c1b99748c7cca` |
-| `bytune-1.3.0.x86_64.rpm` | `a3263266a5e41e3b548a44d2660693fd8a4a08cea9c0283fb907e809e0bebde4` |
-| `bytune-1.3.0.aarch64.rpm` | `f4d5d6da3a6fb941f6d6475f98c6ec28eb223a5f29227a24cea74e6e0a8f45de` |
+| `ByTune-Setup.exe` | `6b677a468a1c1659128280b56225bb04c9adf96982e6f54f5f648976db5be0b0` |
+| `ByTune-1.3.1-arm64.dmg` | `e6b50f8869854864fc926bd518cf7149fde3630604b04d00db25d2148689387f` |
+| `ByTune-1.3.1-arm64.zip` | `bd217775e78ac1bc6ec287cba829c57245ffec6180247d506a17693095d7d5b0` |
+| `ByTune-1.3.1-x64.dmg` | `778f63547a091269c888244da2af16ca214bc46c05700f7de909427d4d8ef02d` |
+| `ByTune-1.3.1-x64.zip` | `2c5368c907775927a5b2b02a5f728bef04c02b1386cae8af3d5597f78e819756` |
+| `ByTune-x86_64.AppImage` | `6a8faee820d3e89c285a5f1f10f4449735bc0037726e868c6e4adb1b14ce6d9e` |
+| `bytune_1.3.1_amd64.deb` | `7faffa17132cb45f98c800af4b6e4b7f9c2708c824780492eb72103571e0ad39` |
+| `bytune-1.3.1.x86_64.rpm` | `fb987a5a28c21730762b369439577b93f7b6d4cdbfbb282ad5552142fc323c5f` |
+| `ByTune-arm64.AppImage` | `37588fdbcf297a0cf2b53d49c836cc45409dff441eb57703cdfbd8588cda4b44` |
+| `bytune_1.3.1_arm64.deb` | `395270adf3979abe66f5efdf7709ac1e054f5e28cdceb248d28c93c1806764bc` |
+| `bytune-1.3.1.aarch64.rpm` | `261a69adcc7c77f8a8c1b4f246a0ac5c1f0cf9a73430626f53a86a0d52484127` |
 
 ```powershell
 # Windows (PowerShell)
@@ -323,7 +339,7 @@ Get-FileHash .\ByTune-Setup.exe -Algorithm SHA256
 
 ```bash
 # macOS
-shasum -a 256 ByTune-1.3.0-arm64.dmg
+shasum -a 256 ByTune-1.3.1-arm64.dmg
 # Linux
 sha256sum ByTune-x86_64.AppImage
 ```
@@ -381,6 +397,7 @@ A deeper dive — including how anonymous YouTube Music streaming works (BotGuar
 
 ByTune is made by [@rishiteja21](https://github.com/rishiteja21), with code from:
 
+- [@Ashishsai614](https://github.com/Ashishsai614) contributed artist pages, search artwork and lyric selection in v1.3.1.
 - [@Akshith17323](https://github.com/Akshith17323): resizable Library and Now Playing panels (1.2.0, #19)
 - [@ChaitanyaSai-Meka](https://github.com/ChaitanyaSai-Meka): far lower GPU use while ByTune isn't in front (1.2.0, #15)
 - [@Rakshith-Reddy-G](https://github.com/Rakshith-Reddy-G): AirPods controls and the mini player on every desktop on macOS, and the sidebar shortcut switches (1.2.0, #21)
