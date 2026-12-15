@@ -20,7 +20,8 @@ import { embeddedLrc, fetchLyrics } from "./lyrics";
 import { largestThumbUrl, upgradeThumb } from "./artwork";
 import { getPoToken, invalidatePoToken } from "./po-token";
 import { DEFAULT_MARKET, rejectsMarket, resolveMarket, type ResolvedMarket } from "./market";
-import { SEARCH_FILTER_PARAMS, callBrowse, callBrowseContinuation, callSearch, callSearchContinuation, callSearchSuggestions, parseArtistPage, parseChartsShelves, pageCredit, parseMoodCovers, parseMoodPage, parseMoods, parsePodcastEpisodes, parsePodcastPage, parsePodcastShelves, parsePlaylistContinuation, parsePlaylistShelf, parseQueueCredits, parseRadioPage, parseRemotePlaylistPage, parseReleasePage, parseSearchPage, parseSearchSuggestions } from "./ytm";
+import { resolveRecentRelease, youtubeReleaseDate } from "./artist-release";
+import { SEARCH_FILTER_PARAMS, callBrowse, callBrowseContinuation, callSearch, callSearchContinuation, callSearchSuggestions, callTrackLyrics, parseArtistPage, parseChartsShelves, pageCredit, parseMoodCovers, parseMoodPage, parseMoods, parsePodcastEpisodes, parsePodcastPage, parsePodcastShelves, parsePlaylistContinuation, parsePlaylistShelf, parseQueueCredits, parseRadioPage, parseRemotePlaylistPage, parseReleasePage, parseSearchPage, parseSearchSuggestions } from "./ytm";
 import type { Credits, ParsedSong } from "./ytm";
 import type { MoodEntry } from "./moods";
 import type {
@@ -548,13 +549,28 @@ export async function getSuggestions(query: string): Promise<SuggestionsResult> 
   }
 }
 
+const MAX_ARTIST_TOP_SONGS = 20;
+
+async function artistReleaseDateFromYouTube(yt: Awaited<ReturnType<typeof getYT>>, release: Album): Promise<string | null> {
+  const page = await callBrowse(yt, release.id);
+  const tracks = parseReleasePage(page, release.id).tracks;
+  // An opener can be a promotional video. A track further into the album may carry the catalog metadata.
+  for (const id of new Set([tracks[0]?.id, tracks.at(-1)?.id])) {
+    if (!id) continue;
+    const response = await yt.actions.execute("player", { videoId: id, client: "WEB" }).catch(() => null);
+    const date = youtubeReleaseDate(response?.data?.videoDetails?.shortDescription, release);
+    if (date) return date;
+  }
+  return null;
+}
+
 /**
  * Artist page — the mobile app's parseArtistPage: profile (photo, subscribers,
  * monthly listeners), the "About the artist" blurb, the "Top songs" shelf and
  * the section carousels (Albums, Singles & EPs, Featured on, …) in YouTube's
  * own order.
  */
-export async function getArtistPage(artistId: string): Promise<ArtistPageData> {
+export async function getArtistPage(artistId: string, expandSongs = false): Promise<ArtistPageData> {
   const yt = await getYT();
   const response = await withRetry(() => callBrowse(yt, artistId));
   const parsed = parseArtistPage(response);
@@ -563,7 +579,19 @@ export async function getArtistPage(artistId: string): Promise<ArtistPageData> {
     name: parsed.name || "Unknown artist",
     thumb: parsed.thumb,
   };
-  const songs: Track[] = parsed.songs.map((t) => ({
+  const { topSongsBrowse } = parsed;
+  const [expanded, recentRelease] = await Promise.all([
+    expandSongs && topSongsBrowse && parsed.songs.length < MAX_ARTIST_TOP_SONGS
+      ? callBrowse(yt, topSongsBrowse.id, topSongsBrowse.params).catch(() => null)
+      : null,
+    expandSongs
+      ? resolveRecentRelease(parsed.recentReleases, currentMarket().country, (release) => artistReleaseDateFromYouTube(yt, release))
+      : parsed.recentReleases[0] ?? null,
+  ]);
+  const extra = parsePlaylistShelf(expanded)?.songs ?? [];
+  const previewIds = new Set(parsed.songs.map((song) => song.id));
+  const top = [...parsed.songs, ...extra.filter((song) => !previewIds.has(song.id))];
+  const songs: Track[] = (expandSongs ? top.slice(0, MAX_ARTIST_TOP_SONGS) : top).map((t) => ({
     ...t,
     // Rows on the artist's own shelf can ship without a credit — the page's
     // own header is the missing one, as on mobile.
@@ -575,6 +603,7 @@ export async function getArtistPage(artistId: string): Promise<ArtistPageData> {
     description: parsed.description,
     subscriberCount: parsed.subscriberCount,
     monthlyListeners: parsed.monthlyListeners,
+    recentRelease,
     songs,
     shelves: parsed.shelves,
   };
@@ -890,17 +919,9 @@ function stripSyncedTimestamps(synced: string): string {
     .trim();
 }
 
-/** Plain lyrics from YT Music's own Lyrics tab — ranked source and final fallback. */
-async function ytMusicPlain(videoId: string): Promise<string | null> {
-  try {
-    const yt = await getYT();
-    // A MusicDescriptionShelf: the words are its description (the footer names the licensor).
-    const ytl: any = await withRetry(() => (yt.music as any).getLyrics(videoId));
-    const text = ytl?.description?.toString()?.trim();
-    return text || null;
-  } catch {
-    return null;
-  }
+async function ytMusicLyrics(videoId: string): Promise<Pick<LyricsResult, "synced" | "plain"> | null> {
+  const yt = await getYT();
+  return withRetry(() => callTrackLyrics(yt, videoId));
 }
 
 function collectByName(node: unknown, key: string, out: any[] = []): any[] {
@@ -1029,9 +1050,8 @@ export async function getLyrics(meta: LyricsMeta): Promise<LyricsResult | null> 
       album,
       duration,
     },
-    // The default: the highest-priority source with timed lyrics wins, word or line timing.
-    { prioritizeWordSync: false },
-    { ytMusicPlain, ytTranscript: fetchYouTubeTranscriptCues }
+    { prioritizeWordSync: true },
+    { ytMusicLyrics, ytTranscript: fetchYouTubeTranscriptCues }
   );
   return rememberLyrics(
     meta.id,

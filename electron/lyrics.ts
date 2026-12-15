@@ -8,9 +8,8 @@
  * LyricsPlus asks for it by code. Every source is asked at once (Genius, a
  * scraper, only when nothing else answered), and the answers are taken in
  * priority order (takeInPriorityOrder): a lower source finishing first never
- * beats one still pending above it, and the highest-priority source with
- * timed lyrics wins — word or line timing, by default. Plain text is
- * the fallback.
+ * beats one still pending above it for the same timing tier. Playback
+ * prefers word-timed lyrics, then line-timed lyrics, then plain text.
  *
  * One more rule: every source that searches by name must name
  * the playing recording before its words are used (namesRecording) — the same
@@ -37,7 +36,8 @@
  * don't match" bug hides.
  */
 import { createHmac, randomUUID } from "node:crypto";
-import type { SyncedLyricLine, SyncedLyricWord } from "../src/types";
+import type { LyricsResult, SyncedLyricLine, SyncedLyricWord } from "../src/types";
+import { visibleLyricLines } from "../src/lib/lyricsLines";
 import { foldHan } from "./hanFold";
 
 export interface LyricQuery {
@@ -59,7 +59,7 @@ export interface ProviderResult {
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const LYRICS_AGENT = "ByTune (https://github.com/bytune-music)";
+export const LYRICS_AGENT = "ByTune (https://github.com/bytune-music)";
 
 async function getText(
   url: string,
@@ -563,9 +563,11 @@ const KARAOKE_PREFIX_WORD = /\((\d{1,8}),(\d{1,8})(?:,\d{1,8})?\)([^()]*)/g;
 const KARAOKE_SUFFIX_WORD = /([^()]*)\((\d{1,8}),(\d{1,8})(?:,\d{1,8})?\)/g;
 const KARAOKE_WORD_TIME = /\(\d{1,8},\d{1,8}(?:,\d{1,8})?\)/g;
 const LYRIC_CONTENT_VAR = /LyricContent\s*=\s*"([^"]*)"/i;
+const LYRIC_CONTENT_XML = /<Lyric_\d+\b[^<>]*?\bLyricContent\s*=\s*"([\s\S]*?)"\s*\/>/i;
 
 function karaokeContent(raw: string): string {
-  const m = LYRIC_CONTENT_VAR.exec(raw);
+  // QQ can write literal quotes inside its QRC XML attribute. Read to the end of the element.
+  const m = LYRIC_CONTENT_XML.exec(raw) ?? LYRIC_CONTENT_VAR.exec(raw);
   if (!m) return raw;
   return m[1]
     .replace(/&quot;/g, '"')
@@ -1925,7 +1927,10 @@ async function fetchPortato(q: LyricQuery): Promise<ProviderResult | null> {
     // Still sung after the track has ended: another song's file (QQ answered "벚꽃 엔딩" with 孤星泪 by 刘德华).
     if (q.duration > 0 && parsed.some((l) => l.text.trim() && l.time > q.duration + LRCRED_TOLERANCE_SEC)) continue;
     const found = toResult("Portato", withoutOpening(parsed));
-    if (found) return found;
+    if (!found) continue;
+    // A fragment with only an intro credit has word stamps but would leave the lyrics panel empty.
+    if (found.wordSynced && !visibleLyricLines(found.lines).some((line) => line.text.trim())) continue;
+    return found;
   }
   return null;
 }
@@ -2008,15 +2013,16 @@ async function fetchYouTubeTranscript(
   return lines && lines.length ? toResult("YouTube Captions", lines) : null;
 }
 
-/** Plain lyrics from YT Music's own Lyrics tab, ranked as a source of its own. */
+/** Lyrics from the exact recording's YouTube Music Lyrics tab. */
 async function fetchYouTubeMusic(
   q: LyricQuery,
-  fn?: (videoId: string) => Promise<string | null>
+  fn?: FetchLyricsHelpers["ytMusicLyrics"]
 ): Promise<ProviderResult | null> {
-  if (!fn || !q.id || q.id.includes(":")) return null;
-  const text = await fn(q.id);
-  return text && text.trim()
-    ? { source: "YouTube Music", wordSynced: false, lines: [], plainText: text }
+  if (!fn || !q.id || !/^[A-Za-z0-9_-]{11}$/.test(q.id)) return null;
+  const lyrics = await fn(q.id);
+  if (lyrics?.synced?.length) return toResult("YouTube Music", lyrics.synced);
+  return lyrics?.plain?.trim()
+    ? { source: "YouTube Music", wordSynced: false, lines: [], plainText: lyrics.plain }
     : null;
 }
 
@@ -2546,11 +2552,10 @@ const SWEEP_CEILING_MS = 12_000;
  * Take the sources' answers in priority order. Every source
  * but the lazy ones is asked at once, and their answers are awaited one at a
  * time in order, so a lower source finishing first never beats one still
- * pending above it. A word-timed answer wins outright; with
- * `prioritizeWordSync` off (the default) so does any timed answer —
- * priority is priority. Otherwise the first answer is kept as the fallback
- * and the rest of the list is searched for word timing. A lazy source (Genius,
- * a scraper) is only asked when nothing above it answered at all.
+ * pending above it for the same timing tier. With `prioritizeWordSync` on,
+ * word timing wins over line timing. With it off, the first timed answer
+ * wins. In either mode plain text is the last fallback. A lazy source
+ * (Genius, a scraper) is only asked when nothing above it answered at all.
  */
 export async function takeInPriorityOrder(
   starts: (() => Promise<ProviderResult | null>)[],
@@ -2572,17 +2577,20 @@ export async function takeInPriorityOrder(
     timer = setTimeout(() => resolve(null), ceilingMs);
   });
   try {
-    let fallback: ProviderResult | null = null;
+    let lineFallback: ProviderResult | null = null;
+    let plainFallback: ProviderResult | null = null;
     for (let i = 0; i < starts.length; i++) {
-      if (lazy[i] && fallback) continue;
+      if (lazy[i] && (lineFallback || plainFallback)) continue;
       const job = racing[i] ?? (racing[i] = begin(i));
       // A lazy source runs whenever nothing answered, however late that is.
       const found = lazy[i] ? await job : await Promise.race([job, ceiling]);
       if (!found) continue;
-      if (found.wordSynced || (!prioritizeWordSync && found.lines.length > 0)) return { pick: found, settled };
-      fallback = fallback ?? found;
+      const timed = found.lines.length > 0;
+      if (found.wordSynced || (timed && !prioritizeWordSync)) return { pick: found, settled };
+      if (timed) lineFallback ??= found;
+      else plainFallback ??= found;
     }
-    return { pick: fallback, settled };
+    return { pick: lineFallback ?? plainFallback, settled };
   } finally {
     clearTimeout(timer);
   }
@@ -2615,8 +2623,8 @@ const PROVIDERS: { name: string; lazy?: boolean }[] = [
 ];
 
 export interface FetchLyricsHelpers {
-  /** Plain lyrics from YT Music's own Lyrics tab, ranked as a source of its own. */
-  ytMusicPlain?: (videoId: string) => Promise<string | null>;
+  /** Line-synced lyrics or plain text from YT Music's own Lyrics tab. */
+  ytMusicLyrics?: (videoId: string) => Promise<Pick<LyricsResult, "synced" | "plain"> | null>;
   /** Timed captions for the exact playing video, via the YouTube session. */
   ytTranscript?: (videoId: string) => Promise<SyncedLyricLine[] | null>;
 }
@@ -2642,7 +2650,7 @@ export async function fetchLyrics(
     () => recording.hit.then((hit) => fetchLyricsPlus(q, hit?.isrc ?? cachedIsrc)),
     () => fetchUnison(q),
     () => fetchYouTubeTranscript(q, helpers.ytTranscript),
-    () => fetchYouTubeMusic(q, helpers.ytMusicPlain),
+    () => fetchYouTubeMusic(q, helpers.ytMusicLyrics),
     () => fetchKuGou(q),
     () => fetchLrclib(q),
     () => fetchMusixmatch(q),

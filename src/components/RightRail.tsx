@@ -26,6 +26,7 @@ import { fmtTime, shortTitle, titleSource } from "../lib/format";
 import { FitText } from "./FitText";
 import { useArtistImage } from "../lib/artistImage";
 import { monthlyListenersLabel, useArtistAbout } from "../lib/artistAbout";
+import { useArtistStill } from "../lib/artistArtwork";
 import { useLibrary } from "../stores/library";
 import { toggleLikeSong } from "../lib/devicePlaylists";
 import type { Track } from "../types";
@@ -558,7 +559,7 @@ function AboutArtistCard({
   const about = useArtistAbout(track);
   const navigate = useUI((s) => s.navigate);
   const listeners = monthlyListenersLabel(about);
-  const photo = about?.thumb ?? fallbackImage;
+  const photo = useArtistStill(about?.name) ?? about?.thumb ?? fallbackImage;
   // Hooks rule: called before the early return. The card renders only when
   // `about` exists, so the empty fallback payload can never begin a drag.
   const drag = useDrag({

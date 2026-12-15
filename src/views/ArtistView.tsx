@@ -1,12 +1,11 @@
 /**
  * Artist page: a full-bleed photo header
  * with the artist's name, subscriber / monthly-listener chips and the
- * shuffle + play controls, the "About the artist" blurb, "Top songs", then
- * YouTube's own section carousels (Albums, Singles & EPs, Featured on,
- * Playlists by X, Fans might also like) in the order the page ships them.
+ * shuffle + play controls, followed by the recent release, "Top songs",
+ * YouTube's section carousels in their original order, and "About the artist".
  */
 import { useEffect, useRef, useState } from "react";
-import { Heart, ListPlus, MoreHorizontal, MoreVertical, Play, Shuffle, User } from "lucide-react";
+import { ChevronRight, Heart, ListPlus, MoreHorizontal, MoreVertical, Play, Shuffle, User } from "lucide-react";
 import { Artwork, EqBars, ErrorState, ExplicitBadge, HeroSkeleton, ListSkeleton, ShelfScroller } from "../components/primitives";
 import { trackMenuItems } from "../lib/trackActions";
 import { useDrag } from "../lib/dnd";
@@ -17,11 +16,35 @@ import { upgradeArtwork } from "../lib/artwork";
 import { PageShade } from "../components/PlaylistHero";
 import { useLibrary } from "../stores/library";
 import { usePlayer, useTrackPlayback } from "../stores/player";
+import { useSettings } from "../stores/settings";
 import { useUI } from "../stores/ui";
-import type { ArtistPageData, HomeItem, Track } from "../types";
+import { playFragmented } from "../lib/canvas";
+import { decodeArtwork } from "../lib/artistArtwork";
+import { useWindowVisible } from "../lib/visualActivity";
+import type { Album, ArtistArtwork, ArtistPageData, HomeItem, Track } from "../types";
 
-/** Mobile's MAX_ARTIST_SONGS — the "Top songs" shelf stops at twenty. */
-const MAX_ARTIST_SONGS = 20;
+const TOP_SONGS_PER_COLUMN = 4;
+
+function RecentReleaseCard({ release }: { release: Album }) {
+  const navigate = useUI((s) => s.navigate);
+  const details = [release.releaseType, release.year].filter(Boolean).join(" · ");
+  return (
+    <button
+      type="button"
+      aria-label={`Open ${release.title}`}
+      onClick={() => navigate({ name: "album", param: release.id })}
+      className="fit-host group flex w-full max-w-[560px] items-center gap-4 rounded-2xl border border-ink-hi/[0.08] bg-ink-hi/[0.04] p-3 text-left transition-colors hover:bg-ink-hi/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <Artwork src={release.thumb} className="h-[76px] w-[76px] shrink-0 rounded-lg" />
+      <div className="min-w-0 flex-1">
+        <div className="text-[12px] font-semibold text-ink-dim">Recent release</div>
+        <FitText lines={2} text={release.title} className="mt-0.5 text-[17px] font-bold leading-snug text-ink-hi" />
+        {details && <div className="mt-0.5 text-[13px] text-ink-dim">{details}</div>}
+      </div>
+      <ChevronRight aria-hidden="true" className="mr-1 h-4 w-4 shrink-0 text-ink-faint group-hover:text-ink-hi" />
+    </button>
+  );
+}
 
 /** Mobile SectionCard — square art, title, subtitle, one per shelf slot. */
 function SectionCard({ item }: { item: HomeItem }) {
@@ -159,20 +182,78 @@ function AboutSection({ title, text }: { title: string; text: string }) {
   );
 }
 
+function MotionVideo({ url }: { url: string }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    const video = ref.current;
+    if (video && typeof MediaSource !== "undefined") return playFragmented(video, url);
+  }, [url]);
+  return (
+    <video ref={ref} autoPlay muted playsInline aria-hidden="true" onPlaying={() => setPlaying(true)} onError={() => setPlaying(false)}
+      className={`absolute inset-0 h-full w-full object-cover transition-opacity ${playing ? "opacity-100" : "opacity-0"}`} />
+  );
+}
+
+function ArtistMotion({ url }: { url: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [inView, setInView] = useState(false);
+  const windowVisible = useWindowVisible();
+  useEffect(() => {
+    const hero = ref.current;
+    if (!hero) return;
+    const observer = new IntersectionObserver(([entry]) => setInView(entry.isIntersecting));
+    observer.observe(hero);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={ref} className="absolute inset-0 pointer-events-none">{inView && windowVisible && <MotionVideo key={url} url={url} />}</div>;
+}
+
 export function ArtistView({ artistId }: { artistId: string }) {
   const [state, setState] = useState<ArtistPageData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+  const [artwork, setArtwork] = useState<ArtistArtwork | null>();
+  const reduceAnimation = useSettings((s) => s.reduceAnimation);
+  const [osReducedMotion, setOsReducedMotion] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  const animate = !reduceAnimation && !osReducedMotion;
   const playQueue = usePlayer((s) => s.playQueue);
 
-  const pagePalette = useArtworkPalette(state?.artist.thumb ?? null);
+  const artist = state?.artist;
+  // A neutral header stays in place until the preferred artwork resolves or falls back.
+  const heroImage = artwork === undefined ? null : artwork?.still ?? upgradeArtwork(artist?.thumb, 1200);
+  const wordmark = artwork?.wordmark;
+  const pagePalette = useArtworkPalette(heroImage);
+
+  useEffect(() => {
+    const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setOsReducedMotion(preference.matches);
+    preference.addEventListener("change", update);
+    return () => preference.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    const name = artist?.name;
+    if (!name) return;
+    let cancelled = false;
+    const resolve = async () => {
+      const result = await window.bytune?.getArtistArtwork?.(name, animate);
+      if (!result || cancelled) return null;
+      const [still, wordmark] = await Promise.all([decodeArtwork(result.still), decodeArtwork(result.wordmark)]);
+      return { still, wordmark, motion: still ? result.motion : null };
+    };
+    void resolve().catch(() => null).then((result) => {
+      if (!cancelled) setArtwork((current) => result ?? current ?? null);
+    });
+    return () => { cancelled = true; };
+  }, [artist?.name, animate]);
 
   useEffect(() => {
     let cancelled = false;
     setState(null);
     setError(null);
     window.bytune
-      ?.getArtist(artistId)
+      ?.getArtist(artistId, true)
       .then((res) => {
         if (!cancelled) setState(res as ArtistPageData);
       })
@@ -202,8 +283,11 @@ export function ArtistView({ artistId }: { artistId: string }) {
     );
   }
 
-  const { artist, description, subscriberCount, monthlyListeners, songs, shelves } = state;
-  const top = songs.slice(0, MAX_ARTIST_SONGS);
+  const { artist: profile, description, subscriberCount, monthlyListeners, recentRelease, songs: top, shelves } = state;
+  const topColumns = Array.from({ length: Math.ceil(top.length / TOP_SONGS_PER_COLUMN) }, (_, column) => {
+    const start = column * TOP_SONGS_PER_COLUMN;
+    return { start, songs: top.slice(start, start + TOP_SONGS_PER_COLUMN) };
+  });
 
   const shuffle = (): void => {
     if (!top.length) return;
@@ -212,7 +296,7 @@ export function ArtistView({ artistId }: { artistId: string }) {
   };
 
   const openMore = (x: number, y: number): void => {
-    const followed = useLibrary.getState().followedArtists.some((a) => a.id === artist.id);
+    const followed = useLibrary.getState().followedArtists.some((a) => a.id === profile.id);
     useUI.getState().openContextMenu(x, y, [
       {
         label: "Add all top songs to queue",
@@ -231,10 +315,10 @@ export function ArtistView({ artistId }: { artistId: string }) {
         separatorBefore: true,
         action: () => {
           if (followed) {
-            useLibrary.getState().unfollowArtist(artist.id);
+            useLibrary.getState().unfollowArtist(profile.id);
             useUI.getState().toast("Removed from your library", "info");
           } else {
-            useLibrary.getState().followArtist({ id: artist.id, name: artist.name, thumb: artist.thumb });
+            useLibrary.getState().followArtist({ id: profile.id, name: profile.name, thumb: profile.thumb });
             useUI.getState().toast("Added to your library", "info");
           }
         },
@@ -248,11 +332,14 @@ export function ArtistView({ artistId }: { artistId: string }) {
           stat chips over the lower edge, exactly the mobile artist header. */}
       <div className="relative -mx-10 overflow-hidden">
         <div className="absolute inset-0">
-          {artist.thumb ? (
-            <img src={upgradeArtwork(artist.thumb, 1200)} alt="" className="w-full h-full object-cover" />
+          {heroImage ? (
+            <img key={heroImage} src={heroImage} alt="" className="w-full h-full object-cover"
+              onError={artwork?.still ? () => setArtwork((current) => current?.still === heroImage
+                ? { ...current, still: null, motion: null } : current) : undefined} />
           ) : (
             <div className="w-full h-full bg-ink-hi/[0.04]" />
           )}
+          {animate && artwork?.motion && <ArtistMotion url={artwork.motion} />}
           <PageShade
             color={pagePalette.background}
             stops={[
@@ -261,15 +348,18 @@ export function ArtistView({ artistId }: { artistId: string }) {
               [0.82, 0.88],
               [1, 1],
             ]}
-            bare={!artist.thumb}
+            bare={!heroImage}
           />
         </div>
 
         <div className="relative flex flex-col items-center text-center px-8 pt-[300px] pb-2">
           <h1
-            className={`font-display ${["text-[40px]", "text-[32px]", "text-[26px]"][titleStep(artist.name)]} leading-[1.1] font-extrabold tracking-[-0.03em] text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.55)] break-words max-w-3xl`}
+            className={`font-display ${["text-[40px]", "text-[32px]", "text-[26px]"][titleStep(profile.name)]} leading-[1.1] font-extrabold tracking-[-0.03em] text-white drop-shadow-[0_2px_12px_rgba(0,0,0,0.55)] break-words max-w-3xl`}
           >
-            {artist.name}
+            {wordmark ? (
+              <img key={wordmark} src={wordmark} alt={profile.name} className="mx-auto block max-h-28 w-auto max-w-full object-contain"
+                onError={() => setArtwork((current) => current?.wordmark === wordmark ? { ...current, wordmark: null } : current)} />
+            ) : profile.name}
           </h1>
 
           {(subscriberCount || monthlyListeners) && (
@@ -324,19 +414,23 @@ export function ArtistView({ artistId }: { artistId: string }) {
       </div>
 
       <div className="px-8 pb-12 space-y-7">
-        {description && <AboutSection title="About the artist" text={description} />}
+        {recentRelease && <RecentReleaseCard release={recentRelease} />}
 
         {top.length > 0 && (
           <section className="animate-fade-in">
             <h2 className="section-title text-[21px] mb-3">Top songs</h2>
-            <div>
-              {top.map((song, i) => (
-                <div key={`${song.id}-${i}`}>
-                  <SongRow song={song} songs={top} index={i} from={artistId} />
-                  {i < top.length - 1 && <div className="h-px bg-ink-hi/[0.05] ml-[80px] mr-3" />}
+            <ShelfScroller key={artistId} arrowTop="top-1/2 -translate-y-1/2">
+              {topColumns.map(({ start, songs }) => (
+                <div key={start} className="w-[360px] max-w-full shrink-0">
+                  {songs.map((song, row) => (
+                    <div key={song.id}>
+                      <SongRow song={song} songs={top} index={start + row} from={artistId} />
+                      {row < songs.length - 1 && <div className="h-px bg-ink-hi/[0.05] ml-[80px] mr-3" />}
+                    </div>
+                  ))}
                 </div>
               ))}
-            </div>
+            </ShelfScroller>
           </section>
         )}
 
@@ -350,6 +444,8 @@ export function ArtistView({ artistId }: { artistId: string }) {
             </ShelfScroller>
           </section>
         ))}
+
+        {description && <AboutSection title="About the artist" text={description} />}
       </div>
     </div>
   );

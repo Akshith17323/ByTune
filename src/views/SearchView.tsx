@@ -11,6 +11,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Disc3, LayoutGrid, ListMusic, ListPlus, ListStart, Mic, MoreVertical, Music2, Play, SearchX, User, X, type LucideIcon } from "lucide-react";
 import { Artwork, EqBars, ErrorState, ExplicitBadge, IconBtn, ListSkeleton, Pills } from "../components/primitives";
+import { ArtistThumbnail } from "../components/ArtistThumbnail";
+import { useArtistStill } from "../lib/artistArtwork";
 import { browseMenuItems, trackMenuItems } from "../lib/trackActions";
 import { playAlbum } from "../lib/album";
 import { playPlaylist } from "../lib/playlist";
@@ -174,6 +176,7 @@ function BrowseSearchRow({ item, onOpened, onHover }: { item: BrowseItem; onOpen
   const navigate = useUI((s) => s.navigate);
   const toast = useUI((s) => s.toast);
   const isArtist = item.type === "artist";
+  const thumb = useArtistStill(isArtist ? item.title : undefined) ?? item.thumb;
   const isPlaylist = item.type === "playlist";
   const isAlbum = item.type === "album";
   // Artists, albums and playlists drag into Your Library; the hook must be
@@ -204,12 +207,12 @@ function BrowseSearchRow({ item, onOpened, onHover }: { item: BrowseItem; onOpen
     }
   };
 
-  const tint = tintHoverHandlers(item.thumb);
+  const tint = tintHoverHandlers(thumb);
   return (
     <div
       onMouseEnter={(e) => {
         tint.onMouseEnter();
-        onHover(e.currentTarget, item.thumb);
+        onHover(e.currentTarget, thumb);
       }}
       onMouseLeave={tint.onMouseLeave}
       onClick={onOpen}
@@ -226,7 +229,7 @@ function BrowseSearchRow({ item, onOpened, onHover }: { item: BrowseItem; onOpen
       }`}
     >
       <Artwork
-        src={item.thumb}
+        src={thumb}
         className={isArtist ? "w-[52px] h-[52px] rounded-full shrink-0" : "w-[52px] h-[52px] rounded-lg shrink-0"}
         iconClassName="w-4 h-4"
         alt=""
@@ -243,6 +246,7 @@ function BrowseSearchRow({ item, onOpened, onHover }: { item: BrowseItem; onOpen
 /** The promoted artist, album or playlist: open it, or play an album/playlist straight away. */
 function TopBrowseCard({ item, onOpened }: { item: BrowseItem; onOpened: () => void }) {
   const artist = item.type === "artist";
+  const thumb = useArtistStill(artist ? item.title : undefined) ?? item.thumb;
   const open = (): void => {
     onOpened();
     const ui = useUI.getState();
@@ -259,7 +263,7 @@ function TopBrowseCard({ item, onOpened }: { item: BrowseItem; onOpened: () => v
     <section className="animate-slide-up">
       <h2 className="section-title text-[21px] mb-4">Top result</h2>
       <div
-        {...tintHoverHandlers(item.thumb)}
+        {...tintHoverHandlers(thumb)}
         role="button"
         tabIndex={0}
         onClick={open}
@@ -274,9 +278,9 @@ function TopBrowseCard({ item, onOpened }: { item: BrowseItem; onOpened: () => v
         }}
         className="fit-host group relative isolate flex items-center gap-4 p-4 rounded-xl bg-ink-hi/[0.04] hover:bg-ink-hi/[0.07] transition-colors cursor-pointer select-none"
       >
-        <HoverLight thumb={item.thumb} />
+        <HoverLight thumb={thumb} />
         <Artwork
-          src={item.thumb}
+          src={thumb}
           className={`w-[72px] h-[72px] shrink-0 ${artist ? "rounded-full" : "rounded-[10px]"}`}
           iconClassName="w-6 h-6"
           alt=""
@@ -415,7 +419,8 @@ function RecentlyOpened() {
             className="fit-host group relative isolate flex items-center gap-3 h-16 pr-9 rounded-lg bg-ink-hi/[0.03] hover:bg-ink-hi/[0.08] transition-colors overflow-hidden cursor-pointer select-none"
           >
             <HoverLight thumb={item.thumb} />
-            <Artwork
+            <ArtistThumbnail
+              artistName={item.kind === "artist" ? item.title : undefined}
               src={item.thumb}
               className={`h-16 w-16 shrink-0 ${item.kind === "artist" ? "rounded-full scale-[0.8]" : "rounded-none"}`}
               iconClassName="w-5 h-5"

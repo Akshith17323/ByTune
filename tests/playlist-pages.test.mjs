@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePlaylistContinuation, parsePlaylistShelf, parseRemotePlaylistPage } from "../.test-build/ytm.mjs";
+import { build } from "esbuild";
+import { fileURLToPath } from "node:url";
+import { parseArtistPage, parsePlaylistContinuation, parsePlaylistShelf, parseRemotePlaylistPage } from "../.test-build/ytm.mjs";
 
 const row = (n) => ({
   musicResponsiveListItemRenderer: {
@@ -12,6 +14,93 @@ const row = (n) => ({
   },
 });
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => row(from + i));
+
+test("the artist's top songs preview carries the full playlist browse endpoint", () => {
+  const browseEndpoint = { browseId: "VLOLAK5uy_artistSongs", params: "ggMCCAI%3D" };
+  const shelf = { contents: range(1, 5), bottomEndpoint: { browseEndpoint } };
+  const artistPage = (musicShelfRenderer) => ({
+    contents: { singleColumnBrowseResultsRenderer: { tabs: [{
+      tabRenderer: { content: { sectionListRenderer: { contents: [{ musicShelfRenderer }] } } },
+    }] } },
+  });
+  const page = parseArtistPage(artistPage(shelf));
+  assert.equal(page.songs.length, 5);
+  assert.deepEqual(page.topSongsBrowse, { id: browseEndpoint.browseId, params: browseEndpoint.params });
+  assert.equal(parseArtistPage(artistPage({ contents: shelf.contents })).topSongsBrowse, null);
+
+  const playlist = { contents: { singleColumnBrowseResultsRenderer: { tabs: [{
+    tabRenderer: { content: { sectionListRenderer: { contents: [
+      { musicPlaylistShelfRenderer: { contents: range(1, 100) } },
+      { musicShelfRenderer: { contents: [row(101)] } },
+    ] } } },
+  }] } } };
+  assert.equal(parsePlaylistShelf(playlist)?.songs.length, 100);
+  assert.equal(parsePlaylistShelf(playlist)?.songs.at(-1)?.title, "Song 100");
+});
+
+test("the artist's recent release comes from the discography and can be a single or album", () => {
+  const release = (id, title, subtitle) => ({ musicTwoRowItemRenderer: {
+    title: { runs: [{ text: title }] }, subtitle: { runs: [{ text: subtitle }] },
+    navigationEndpoint: { browseEndpoint: { browseId: id } },
+  } });
+  const carousel = (title, ...contents) => ({ musicCarouselShelfRenderer: {
+    header: { musicCarouselShelfBasicHeaderRenderer: { title: { runs: [{ text: title }] } } }, contents,
+  } });
+  const page = (...contents) => parseArtistPage({
+    contents: { singleColumnBrowseResultsRenderer: { tabs: [{
+      tabRenderer: { content: { sectionListRenderer: { contents } } },
+    }] } },
+  });
+  const singles = carousel("Singles & EPs", release("MPREb_single", "New Single", "Single • 2026"));
+  const unrelated = carousel("Featured on", release("MPREb_feature", "Compilation", "Album • 2027"));
+  const older = carousel("Albums", release("MPREb_older", "Older Album", "2025"));
+  const newer = carousel("Albums", release("MPREb_album", "New Album", "2026"));
+  const summary = ({ recentReleases: [recentRelease] }) => [recentRelease?.id, recentRelease?.releaseType, recentRelease?.year];
+  assert.deepEqual(summary(page(older, singles, unrelated)), ["MPREb_single", "Single", "2026"]);
+  assert.deepEqual(summary(page(singles, newer, unrelated)), ["MPREb_album", "Album", "2026"]);
+  assert.deepEqual(page(singles, newer).recentReleases.map((release) => release.id), ["MPREb_album", "MPREb_single"]);
+  assert.deepEqual(page(unrelated).recentReleases, []);
+});
+
+test("a later same-year single wins by exact release date and keeps its YouTube browse ID", async (t) => {
+  const { outputFiles } = await build({
+    entryPoints: [fileURLToPath(new URL("../electron/artist-release.ts", import.meta.url))],
+    bundle: true, platform: "node", format: "cjs", write: false,
+  });
+  const module = { exports: {} };
+  new Function("module", "exports", outputFiles[0].text)(module, module.exports);
+  const release = (id, title, releaseType) => ({ id, title, releaseType, artist: "Test Artist", year: "2026", thumb: "" });
+  const album = release("MPREb_album", "Spring", "Album");
+  const single = release("MPREb_single", "Autumn", "Single");
+  const fetch = t.mock.method(globalThis, "fetch", async (input) => {
+    const term = new URL(input).searchParams.get("term");
+    const results = term.endsWith("Spring") ? [
+      { collectionName: "Spring", artistName: "Test Artist", releaseDate: "2026-03-06T08:00:00Z" },
+    ] : term.endsWith("Autumn") ? [
+      { collectionName: "Autumn", artistName: "Test Artist", releaseDate: "2026-01-06T08:00:00Z" },
+      { collectionName: "Autumn - Single", artistName: "Different Artist", releaseDate: "2026-01-06T08:00:00Z" },
+      { collectionName: "Autumn - Single", artistName: "Test Artist", releaseDate: "2026-10-09T07:00:00Z" },
+    ] : [];
+    return new Response(JSON.stringify({ results }));
+  });
+  const pick = (candidates) => module.exports.resolveRecentRelease(candidates, "IN");
+  assert.equal((await pick([album, single])).id, single.id);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.equal((await pick([album, { ...single, year: "2025" }])).id, album.id);
+  assert.equal(fetch.mock.callCount(), 2, "different years need no lookup");
+  const undated = release("MPREb_unknown", "Undated", "Single");
+  assert.equal((await pick([album, undated])).id, album.id);
+
+  const description = [
+    "Provided to YouTube by Test Label", "Track · Test Artist", "Undated - Single",
+    "Released on: 2026-11-27", "Auto-generated by YouTube.",
+  ].join("\n");
+  const youtubeDate = module.exports.youtubeReleaseDate;
+  assert.equal(youtubeDate(description, album), null, "another release's metadata cannot date the album");
+  assert.equal(youtubeDate(description.replace("Released on:", "Published:"), undated), null);
+  assert.equal((await module.exports.resolveRecentRelease([album, undated], "IN", async (candidate) =>
+    youtubeDate(description, candidate))).id, undated.id);
+});
 
 test("a playlist's later pages parse from both shapes YouTube sends", () => {
   const legacy = {

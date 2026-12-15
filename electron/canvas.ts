@@ -18,6 +18,7 @@
  */
 import * as music from "./music-service";
 import { spotifyCanvas } from "./spotify";
+import type { ArtistArtwork } from "../src/types";
 
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -328,7 +329,7 @@ function motionUrls(video: any): string[] {
  * lowest rate: plenty for a cover, and HEVC doesn't decode everywhere.
  * Exported for tests.
  */
-export function hlsVariant(master: string, base: string): string | null {
+export function hlsVariant(master: string, base: string, maxPixels = Infinity): string | null {
   const lines = master.split(/\r?\n/);
   let best: { url: string; px: number; bw: number } | null = null;
   for (let i = 0; i < lines.length; i++) {
@@ -337,6 +338,7 @@ export function hlsVariant(master: string, base: string): string | null {
     const uri = lines[i + 1]?.trim();
     if (!size || !uri || uri.startsWith("#")) continue;
     const px = Number(size[1]) * Number(size[2]);
+    if (px > maxPixels) continue;
     const bw = Number(/[:,]BANDWIDTH=(\d+)/.exec(lines[i])?.[1] ?? Infinity);
     if (!best || px > best.px || (px === best.px && bw < best.bw)) best = { url: new URL(uri, base).href, px, bw };
   }
@@ -358,11 +360,14 @@ export function hlsSingleFile(media: string, base: string): string | null {
 }
 
 /** Apple serves motion artwork as HLS; this is the file inside, which the player's <video> plays as it is. */
-async function appleMp4(masterUrl: string): Promise<string | null> {
+async function appleMp4(masterUrl: string, maxPixels = Infinity, allowed = canvasUrlOk): Promise<string | null> {
+  if (!allowed(masterUrl)) return null;
   const master = await fetchText(masterUrl);
-  const variant = master ? hlsVariant(master, masterUrl) : null;
-  const media = variant ? await fetchText(variant) : null;
-  return media && variant ? hlsSingleFile(media, variant) : null;
+  const variant = master ? hlsVariant(master, masterUrl, maxPixels) : null;
+  if (!variant || !allowed(variant)) return null;
+  const media = await fetchText(variant);
+  const file = media ? hlsSingleFile(media, variant) : null;
+  return file && allowed(file) ? file : null;
 }
 
 async function appleCanvas(title: string, artist: string, album?: string): Promise<CanvasHit | null> {
@@ -408,6 +413,87 @@ async function appleCanvas(title: string, artist: string, album?: string): Promi
     }
   }
   return null;
+}
+
+interface AppleArtistArtwork {
+  still: string | null;
+  wordmark: string | null;
+  videos: string[];
+  motion?: Promise<string | null>;
+}
+
+const artistArtworkCache = new Map<string, Promise<AppleArtistArtwork | null>>();
+
+function appleAsset(value: unknown, host: RegExp): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password && !url.port && host.test(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function artistImage(artwork: any, format: "jpg" | "png" = "jpg"): string | null {
+  const url = artwork?.url;
+  if (!appleAsset(url, /\.mzstatic\.com$/)) return null;
+  const width = Number(artwork.width) || 1200;
+  const height = Number(artwork.height) || width;
+  const scale = format === "png" ? Math.min(1, 640 / width, 420 / height) : Math.min(1, 1440 / width, 1080 / height);
+  const sized = url.replace("{w}", String(Math.round(width * scale))).replace("{h}", String(Math.round(height * scale)))
+    .replace("{c}", "bb").replace("{f}", format);
+  // Apple advertises some transparent logos with a JPEG rendition in the template.
+  return format === "png" ? sized.replace(/\.(?:jpe?g|webp)(?=$|\?)/i, ".png") : sized;
+}
+
+const artistNameKey = (name: string): string => name.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ");
+
+const isAppleArtistVideo = (url: unknown): url is string => appleAsset(url, /\.itunes\.apple\.com$/);
+
+async function appleArtistArtwork(name: string, store: string): Promise<AppleArtistArtwork | null> {
+  const bearer = await appleBearer();
+  if (!bearer) return null;
+  const qs = new URLSearchParams({ term: name, types: "artists", limit: "10" });
+  const hits = (await appleGet(`${APPLE_CATALOG}/${store}/search?${qs}`, bearer))?.results?.artists?.data;
+  if (!Array.isArray(hits)) return null;
+  const matches = hits.filter((hit) => /^\d+$/.test(hit?.id) && typeof hit?.attributes?.name === "string" &&
+    artistNameKey(hit.attributes.name) === artistNameKey(name) && artistImage(hit.attributes.artwork));
+  // An ambiguous name keeps the artist's YouTube image.
+  if (matches.length !== 1) return null;
+  const match = matches[0];
+  const details = (await appleGet(`${APPLE_CATALOG}/${store}/artists/${match.id}?extend=editorialArtwork,editorialVideo`, bearer))
+    ?.data?.[0]?.attributes;
+  const wordmark = artistImage(details?.editorialArtwork?.musicContentColorLogoTrimmed, "png");
+  const video = details?.editorialVideo;
+  const clips = [video?.motionArtistWide16x9, video?.motionArtistFullscreen16x9, video?.motionArtistSquare1x1];
+  const still = artistImage(details?.editorialArtwork?.centeredFullscreenBackground) ?? artistImage(match.attributes.artwork);
+  const videos = clips.map((clip) => clip?.video).filter(isAppleArtistVideo);
+  return still || wordmark ? { still, wordmark, videos } : null;
+}
+
+async function resolveArtistMotion(videos: string[]): Promise<string | null> {
+  for (const video of videos) {
+    const motion = await appleMp4(video, 1280 * 720, isAppleArtistVideo).catch(() => null);
+    if (motion) return motion;
+  }
+  return null;
+}
+
+/** All artist surfaces share the same still. Only the header needs the video. */
+export async function artistArtworkFor(name: string, animate: boolean): Promise<ArtistArtwork | null> {
+  const store = appleStorefront();
+  const key = `${store}|${artistNameKey(name)}`;
+  let pending = artistArtworkCache.get(key);
+  if (!pending) {
+    pending = appleArtistArtwork(name, store).catch(() => null);
+    artistArtworkCache.set(key, pending);
+    music.evictOldest(artistArtworkCache, 64);
+  }
+  const artwork = await pending;
+  if (!artwork) return null;
+  const { still, wordmark, videos } = artwork;
+  const motion = animate && still ? await (artwork.motion ??= resolveArtistMotion(videos)) : null;
+  return { still, wordmark, motion };
 }
 
 /* ------------------------------ spotify --------------------------------- */

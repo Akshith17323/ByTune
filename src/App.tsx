@@ -299,7 +299,7 @@ function CurrentView(): ReactNode {
     case "album":
       return <AlbumView albumId={view.param ?? ""} />;
     case "artist":
-      return <ArtistView artistId={view.param ?? ""} />;
+      return <ArtistView key={view.param} artistId={view.param ?? ""} />;
     case "downloads":
       return <DownloadsView />;
     case "local":

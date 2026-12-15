@@ -209,7 +209,7 @@ test("answers are taken in priority order", async () => {
   let { pick } = await takeInPriorityOrder([later(timed("top"), 60), later(timed("below", true), 5)], [false, false], false, 1000);
   assert.equal(pick.source, "top");
 
-  // The default: the first timed answer wins, word or line timing.
+  // With the preference off, the highest-priority timed answer wins.
   ({ pick } = await takeInPriorityOrder([later(null, 5), later(timed("line"), 10), later(timed("word", true), 5)], none, false, 1000));
   assert.equal(pick.source, "line");
   // Preferring word timing, the line answer is only the fallback.
@@ -219,9 +219,12 @@ test("answers are taken in priority order", async () => {
   // Plain text waits for every timed source; a lazy source runs only when nothing at all answered.
   let asked = false;
   const genius = () => { asked = true; return Promise.resolve(plain("genius")); };
-  ({ pick } = await takeInPriorityOrder([later(plain("tab"), 5), later(timed("kugou"), 30), genius], [false, false, true], false, 1000));
-  assert.equal(pick.source, "kugou");
-  assert.equal(asked, false);
+  for (const prioritizeWordSync of [false, true]) {
+    const sources = [later(plain("tab"), 5), later(timed("kugou"), 30), later(timed("lrclib"), 5), genius];
+    ({ pick } = await takeInPriorityOrder(sources, [false, false, false, true], prioritizeWordSync, 1000));
+    assert.equal(pick.source, "kugou");
+    assert.equal(asked, false);
+  }
   ({ pick } = await takeInPriorityOrder([later(null, 5), later(null, 5), genius], [false, false, true], false, 1000));
   assert.equal(pick.source, "genius");
   assert.equal(asked, true);

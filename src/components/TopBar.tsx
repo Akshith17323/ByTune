@@ -39,7 +39,8 @@ import { usePlayer } from "../stores/player";
 import { useRecents } from "../stores/recents";
 import { recentLine, useRecentItems, type RecentItem } from "../stores/recentItems";
 import type { SearchSuggestion } from "../types";
-import { Artwork, ExplicitBadge } from "./primitives";
+import { ExplicitBadge } from "./primitives";
+import { ArtistThumbnail } from "./ArtistThumbnail";
 import { FitText } from "./FitText";
 import { MENU_SHADOW, useMenuLight } from "./ContextMenu";
 import { StreakChip } from "./Streak";
@@ -544,7 +545,8 @@ export function TopBar() {
                     onContextMenu={(e) => openSuggestionMenu(e, s)}
                     className="fit-host relative w-full flex items-center gap-3 px-2.5 h-14 rounded-[10px] text-left"
                   >
-                    <Artwork
+                    <ArtistThumbnail
+                      artistName={s.kind === "artist" ? s.text : undefined}
                       src={s.thumb}
                       rounded={s.kind === "artist" ? "rounded-full" : "rounded-md"}
                       className="w-11 h-11 shrink-0"
@@ -642,7 +644,8 @@ export function TopBar() {
                       }}
                       className="min-w-0 flex-1 flex items-center gap-3 text-left cursor-pointer"
                     >
-                      <Artwork
+                      <ArtistThumbnail
+                        artistName={r.kind === "artist" ? r.title : undefined}
                         src={r.thumb}
                         rounded={r.kind === "artist" ? "rounded-full" : "rounded-md"}
                         className="w-11 h-11 shrink-0"
@@ -672,8 +675,8 @@ export function TopBar() {
                   </div>
                 );
               })}
-              </div>
               <button
+                type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   useRecentItems.getState().clear();
@@ -684,6 +687,7 @@ export function TopBar() {
               >
                 Clear recent searches
               </button>
+              </div>
             </div>
           )}
           {/* Spotify's right side of the field: clear (once there's text), a

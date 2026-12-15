@@ -43,6 +43,12 @@ export interface Artist {
   subtitle?: string;
 }
 
+export interface ArtistArtwork {
+  still: string | null;
+  motion: string | null;
+  wordmark: string | null;
+}
+
 export interface PlaylistCard {
   id: string;
   title: string;
@@ -168,6 +174,7 @@ export interface ArtistPageData {
   subscriberCount?: string | null;
   /** "332M monthly listeners", off the page header. */
   monthlyListeners?: string | null;
+  recentRelease?: Album | null;
   /** The "Top songs" shelf rows. */
   songs: Track[];
   /** Albums / Singles & EPs / Featured on / Playlists by X / Fans might also like, in YouTube's own order. */

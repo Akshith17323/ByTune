@@ -2,7 +2,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
   DownloadProgress, ImportedPlaylist, ImportSong, MoodPage, PodcastPage, PodcastShelf, RadioPage, RoomChange, RoomView, SearchSuggestion,
-  SpotifyPlaylistInfo, SpotifyStatus, Track, AppleStatus, ApplePlaylistInfo,
+  SpotifyPlaylistInfo, SpotifyStatus, Track, AppleStatus, ApplePlaylistInfo, ArtistArtwork,
 } from "../src/types";
 import type { LocalTrack } from "./local-library";
 import type { UpdateState } from "./updater";
@@ -41,7 +41,7 @@ const api = {
   searchMore: (token: string, filter: string) => ipcRenderer.invoke("music:searchMore", token, filter),
   suggestions: (query: string): Promise<{ items: SearchSuggestion[] }> => ipcRenderer.invoke("music:suggestions", query),
   getAlbum: (id: string) => ipcRenderer.invoke("music:album", id),
-  getArtist: (id: string) => ipcRenderer.invoke("music:artist", id),
+  getArtist: (id: string, expandSongs?: boolean) => ipcRenderer.invoke("music:artist", id, expandSongs),
   getPlaylist: (id: string) => ipcRenderer.invoke("music:playlist", id),
   getPlaylistPage: (id: string) => ipcRenderer.invoke("music:playlistPage", id),
   getHome: () => ipcRenderer.invoke("music:home"),
@@ -80,6 +80,8 @@ const api = {
     ipcRenderer.invoke("canvas:get", q),
 
   // Updates (electron/updater.ts): where things stand, and what can be done about it.
+  getArtistArtwork: (name: string, animate: boolean): Promise<ArtistArtwork | null> =>
+    ipcRenderer.invoke("canvas:artistArtwork", name, animate),
   updateState: (): Promise<UpdateState> => ipcRenderer.invoke("updates:state"),
   checkForUpdates: (): Promise<void> => ipcRenderer.invoke("updates:check"),
   installUpdate: (): Promise<void> => ipcRenderer.invoke("updates:install"),

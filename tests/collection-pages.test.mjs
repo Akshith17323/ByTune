@@ -28,19 +28,25 @@ const { outputFiles } = await build({
       `export { PlaylistView } from "./src/views/PlaylistView";`,
       `export { DownloadsView } from "./src/views/DownloadsView";`,
       `export { LocalMusicView } from "./src/views/LocalMusicView";`,
+      `export { ArtistView } from "./src/views/ArtistView";`,
+      `export { SearchView } from "./src/views/SearchView";`,
+      `export { TopBar } from "./src/components/TopBar";`,
+      `export { RightRail } from "./src/components/RightRail";`,
       `export { useLibrary } from "./src/stores/library";`,
       `export { usePlayer } from "./src/stores/player";`,
+      `export { useRecentItems } from "./src/stores/recentItems";`,
       `export { useUI } from "./src/stores/ui";`,
     ].join("\n"),
     resolveDir: fileURLToPath(new URL("..", import.meta.url)),
     loader: "tsx",
   },
   bundle: true, platform: "node", format: "cjs", write: false, logLevel: "silent",
+  loader: { ".svg": "dataurl" },
   external: ["react", "react/jsx-runtime", "react-dom", "lucide-react"],
 });
 const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(require, module, module.exports);
-const { PlaylistView, DownloadsView, LocalMusicView, useLibrary, usePlayer, useUI } = module.exports;
+const { PlaylistView, DownloadsView, LocalMusicView, ArtistView, SearchView, TopBar, RightRail, useLibrary, usePlayer, useRecentItems, useUI } = module.exports;
 
 // What jsdom leaves out (FitText measures and animates its titles).
 globalThis.ResizeObserver = class {
@@ -66,12 +72,15 @@ const song = (id, duration, extra = {}) => ({ id, title: `Song ${id}`, artist: "
 const queued = () => usePlayer.getState().queue.map((t) => t.id);
 const freshPlayer = () => usePlayer.setState({ queue: [], index: 0, playing: false, playingFrom: null });
 
-async function mount(element) {
+async function mount(element, bridge = {}) {
   // pretendToBeVisual: window.requestAnimationFrame / cancelAnimationFrame (the playlist's sorting uses them).
   const dom = new JSDOM("<div id='root'></div>", { url: "http://localhost", pretendToBeVisual: true });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
+  globalThis.HTMLElement = dom.window.HTMLElement;
+  globalThis.MutationObserver = dom.window.MutationObserver;
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   window.bytune = {
     ...globalThis.bytune,
     localLibrary: async () => LIBRARY,
@@ -80,6 +89,7 @@ async function mount(element) {
       { path: PHONK, exists: false },
     ],
     openedFiles: async () => [],
+    ...bridge,
   };
   const root = createRoot(document.getElementById("root"));
   await act(async () => root.render(element));
@@ -89,12 +99,122 @@ async function mount(element) {
   return {
     text: () => document.body.textContent,
     click: (label) => act(async () => document.querySelector(`[aria-label="${label}"]`).click()),
+    render: (next) => act(async () => root.render(next)),
     close: async () => {
       await act(async () => root.unmount());
       dom.window.close();
     },
   };
 }
+
+test("the artist header waits for its cover and wordmark, and keeps the name as a fallback", async () => {
+  let resolveArtwork;
+  let decodeArtwork;
+  const artwork = new Promise((resolve) => { resolveArtwork = resolve; });
+  const decoded = new Promise((resolve) => { decodeArtwork = resolve; });
+  const originalImage = globalThis.Image;
+  globalThis.Image = class { decode() { return decoded; } };
+
+  const artistPage = (id) => React.createElement(ArtistView, { key: id, artistId: id });
+  const header = () => document.querySelector(".page-tint img")?.getAttribute("src");
+  const h = await mount(artistPage("one"), {
+    getArtist: async (id) => ({ artist: { id, name: id, thumb: `https://covers.example/${id}.jpg` }, songs: [], shelves: [] }),
+    getArtistArtwork: (name) => name === "one" ? artwork : Promise.reject(new Error("art unavailable")),
+  });
+  try {
+    assert.equal(h.text().includes("one"), true);
+    assert.equal(header(), undefined);
+    await act(async () => resolveArtwork({
+      still: "https://covers.example/preferred.jpg", motion: null, wordmark: "https://covers.example/wordmark.png",
+    }));
+    assert.equal(header(), undefined);
+    assert.equal(document.querySelector("h1").textContent, "one");
+    await act(async () => decodeArtwork());
+    assert.equal(header(), "https://covers.example/preferred.jpg");
+    const wordmark = document.querySelector("h1 img");
+    assert.equal(wordmark.getAttribute("src"), "https://covers.example/wordmark.png");
+    assert.equal(wordmark.getAttribute("alt"), "one");
+
+    await act(async () => wordmark.dispatchEvent(new window.Event("error")));
+    assert.equal(document.querySelector("h1").textContent, "one");
+    assert.equal(header(), "https://covers.example/preferred.jpg");
+
+    await h.render(artistPage("two"));
+    assert.equal(header(), "https://covers.example/two.jpg");
+    assert.equal(document.querySelector("h1").textContent, "two");
+  } finally {
+    await h.close();
+    globalThis.Image = originalImage;
+  }
+});
+
+test("search, saved recents and the side panel prefer the artist still while keeping the track cover", async () => {
+  const originalImage = globalThis.Image;
+  globalThis.Image = class { decode() { return Promise.resolve(); } };
+  const name = "Motion Artist";
+  const artistId = "UCmotion";
+  const oldCover = "https://covers.example/old.jpg";
+  const still = "https://covers.example/artist.jpg";
+  const track = song("motion", 200, { artist: name, artistId, album: "First Album" });
+  const artist = { browseId: artistId, title: name, thumb: oldCover, type: "artist" };
+  const requests = [];
+  useUI.setState({ searchQuery: name, searchFilter: "all", rightPanel: "details" });
+  usePlayer.setState({ queue: [track], index: 0 });
+  useRecentItems.setState({ items: [{ kind: "artist", id: artistId, title: name, thumb: oldCover }] });
+  const h = await mount(React.createElement(React.Fragment, null,
+    React.createElement(TopBar), React.createElement(SearchView), React.createElement(RightRail),
+  ), {
+    getArtist: async () => ({ artist: { name, thumb: oldCover }, songs: [], shelves: [] }),
+    getArtistArtwork: async (...args) => {
+      requests.push(args);
+      return { still, motion: null, wordmark: null };
+    },
+    searchPage: async () => ({ rows: [{ kind: "browse", item: artist, top: true }, { kind: "track", song: track }], continuation: null }),
+    suggestions: async () => ({ items: [{ text: name, id: artistId, kind: "artist", thumb: oldCover, browse: artist }] }),
+    statsSummary: async () => ({ days: [] }),
+    isMaximized: async () => false,
+    onMaximizeChange: () => undefined,
+  });
+  const cover = (container) => document.querySelector(`${container} img`)?.getAttribute("src");
+  try {
+    assert.equal(cover(`section [role="button"]`), still);
+    assert.equal(cover(`[aria-label="About the artist — open ${name}"]`), still);
+    assert.equal(cover("#now-playing-panel"), track.thumb);
+
+    await act(async () => document.getElementById("global-search").focus());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    assert.equal(cover('[aria-label="Search suggestions"]'), still);
+
+    await act(async () => useUI.setState({ searchQuery: "" }));
+    assert.equal(cover('[aria-label="Recent searches"]'), still);
+    assert.deepEqual(requests, requests.map(() => [name, false]));
+  } finally {
+    await h.close();
+    useRecentItems.setState({ items: [] });
+    useUI.setState({ searchQuery: "" });
+    freshPlayer();
+    globalThis.Image = originalImage;
+  }
+});
+
+test("the artist page opens its recent release and puts the bio after the music sections", async () => {
+  const h = await mount(React.createElement(ArtistView, { artistId: "artist" }), {
+    getArtist: async () => ({
+      artist: { id: "artist", name: "Test Artist", thumb: "" },
+      songs: [song("top", 200)],
+      shelves: [{ title: "Albums", items: [{ kind: "album", album: { id: "album", title: "First Album", artist: "Test Artist", thumb: "" } }] }],
+      description: "The artist bio.",
+      recentRelease: { id: "MPREb_single", title: "New Single", artist: "Test Artist", thumb: "", releaseType: "Single", year: "2026" },
+    }),
+  });
+  try {
+    assert.match(h.text(), /Recent release.*New Single.*Single · 2026.*Top songs.*Albums.*First Album.*About the artist.*The artist bio\.$/);
+    await h.click("Open New Single");
+    assert.deepEqual(useUI.getState().view, { name: "album", param: "MPREb_single" });
+  } finally {
+    await h.close();
+  }
+});
 
 const DOWNLOADS = {
   d: { track: song("d", 100, { title: "Delta" }), path: "C:\\dl\\d.m4a", status: "done", progress: 1, downloaded: 0, total: 0 },

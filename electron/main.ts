@@ -749,7 +749,7 @@ function registerIpc(): void {
   ipc.handle("music:suggestions", (_e, query: unknown) =>
     typeof query === "string" && query.length <= 200 ? music.getSuggestions(query) : { items: [] }
   );
-  ipc.handle("music:artist", (_e, id: string) => music.getArtistPage(id));
+  ipc.handle("music:artist", (_e, id: string, expandSongs?: boolean) => music.getArtistPage(id, expandSongs === true));
   ipc.handle("music:album", (_e, id: string) => music.getAlbum(id));
   ipc.handle("music:playlist", (_e, id: string) => music.getPlaylist(id));
   ipc.handle("music:playlistPage", (_e, id: string) => music.getPlaylistPage(String(id ?? "")));
@@ -991,6 +991,11 @@ function registerIpc(): void {
   });
   ipc.on("window:close", () => mainWindow?.close());
   ipc.on("window:introDone", (e) => {
+  ipc.handle("canvas:artistArtwork", (_e, name: unknown, animate: unknown) =>
+    typeof name === "string" && name.trim() && name.length <= 200 && name !== "Unknown artist"
+      ? canvas.artistArtworkFor(name.trim(), animate === true)
+      : null
+  );
     if (e.sender === mainWindow?.webContents) setGlass(false);
   });
   ipc.handle("window:isMaximized", () => !!mainWindow?.isMaximized());

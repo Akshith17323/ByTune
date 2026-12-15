@@ -17,6 +17,7 @@ import type {
   BrowseItem,
   HomeItem,
   HomeShelf,
+  LyricsResult,
   MoodPage,
   PodcastEpisode,
   PodcastPage,
@@ -27,6 +28,7 @@ import type {
   SearchPageResult,
   SearchRow,
   SearchSuggestion,
+  SyncedLyricLine,
   Track,
 } from "../src/types";
 import { bestThumbUrl } from "./artwork";
@@ -88,6 +90,79 @@ export async function callBrowse(yt: any, browseId: string, params?: string | nu
     client: "YTMUSIC",
   });
   return res?.data ?? null;
+}
+
+type TrackLyrics = Pick<LyricsResult, "synced" | "plain">;
+
+/** Resolve the Lyrics tab for the playing video, then ask for its mobile rendition. */
+export async function callTrackLyrics(yt: any, videoId: string): Promise<TrackLyrics | null> {
+  const next = await yt.actions.execute("next", { videoId, client: "YTMUSIC" });
+  const endpoint = collectRenderers(next?.data?.contents, "tabRenderer")
+    .map((tab) => tab.endpoint?.browseEndpoint)
+    .find((browse) => typeof browse?.browseId === "string" && (
+      browse.browseEndpointContextSupportedConfigs?.browseEndpointContextMusicConfig?.pageType === "MUSIC_PAGE_TYPE_TRACK_LYRICS" ||
+      browse.browseId.startsWith("MPLYt")
+    ));
+  if (!endpoint?.browseId) return null;
+
+  const mobile = await browseMobileLyrics(yt, endpoint.browseId, endpoint.params).catch(() => null);
+  return parseTrackLyrics(mobile) ?? parseTrackLyrics(await callBrowse(yt, endpoint.browseId, endpoint.params));
+}
+
+/** The Android client receives timestamps. Keep its anonymous request separate from the shared session. */
+async function browseMobileLyrics(yt: any, browseId: string, params?: string): Promise<any> {
+  const origin = "https://music.youtube.com";
+  const clientVersion = "7.21.50";
+  const { gl, hl } = yt.session?.context?.client ?? {};
+  const response = await fetch(`${origin}/youtubei/v1/browse?prettyPrint=false`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Origin": origin,
+      Origin: origin,
+      Referer: `${origin}/`,
+      "X-YouTube-Client-Name": "21",
+      "X-YouTube-Client-Version": clientVersion,
+    },
+    body: JSON.stringify({
+      browseId,
+      params,
+      context: { client: { clientName: "ANDROID_MUSIC", clientVersion, gl, hl } },
+    }),
+    signal: AbortSignal.timeout(4000),
+  });
+  return response.ok ? response.json() : null;
+}
+
+function lyricSeconds(value: unknown): number | null {
+  const milliseconds = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+  return typeof milliseconds === "number" && Number.isSafeInteger(milliseconds) && milliseconds >= 0
+    ? milliseconds / 1000
+    : null;
+}
+
+function parseTrackLyrics(page: any): TrackLyrics | null {
+  const timed = collectRenderers(page?.contents, "timedLyricsModel")[0]?.lyricsData?.timedLyricsData;
+  const lines: SyncedLyricLine[] = [];
+  const plainLines: string[] = [];
+  if (Array.isArray(timed)) {
+    for (const row of timed) {
+      const text = typeof row?.lyricLine === "string" ? row.lyricLine.trim() : "";
+      if (!text) continue;
+      plainLines.push(text);
+      const time = lyricSeconds(row.cueRange?.startTimeMilliseconds);
+      if (time === null) continue;
+      const end = lyricSeconds(row.cueRange?.endTimeMilliseconds);
+      lines.push(end !== null && end > time ? { time, text, end } : { time, text });
+    }
+  }
+  if (lines.length === plainLines.length && lines.some((line) => line.time > 0)) {
+    return { synced: lines.sort((a, b) => a.time - b.time), plain: null };
+  }
+  // Keep the complete text if the mobile page has missing or unusable timing.
+  const shelf = collectRenderers(page?.contents, "musicDescriptionShelfRenderer")[0];
+  const plain = text(shelf?.description).trim() || plainLines.join("\n");
+  return plain ? { synced: null, plain } : null;
 }
 
 /* ---------------- tiny JSON navigation (null-safe, never throws) ---------------- */
@@ -797,9 +872,11 @@ export function collectSongsDeep(root: any): ParsedSong[] {
  * parsePlaylistShelf). Null off a page with nothing playlist-shaped in scope.
  */
 export function parsePlaylistShelf(root: any): { songs: ParsedSong[]; continuation: string | null } | null {
+  const contents = o(root, "contents");
   const scope =
     o(root, "continuationContents") ??
-    o(o(o(root, "contents"), "twoColumnBrowseResultsRenderer"), "secondaryContents");
+    o(o(contents, "twoColumnBrowseResultsRenderer"), "secondaryContents") ??
+    o(contents, "singleColumnBrowseResultsRenderer");
   if (!scope) return null;
   const playlistScope =
     o(scope, "musicPlaylistShelfContinuation") ?? collectRenderers(scope, "musicPlaylistShelfRenderer")[0];
@@ -1076,7 +1153,9 @@ export function parseArtistPage(response: any): {
   description: string | null;
   subscriberCount: string | null;
   monthlyListeners: string | null;
+  recentReleases: Album[];
   songs: ParsedSong[];
+  topSongsBrowse: { id: string; params?: string } | null;
   shelves: HomeShelf[];
 } {
   const tabs = a(o(o(response, "contents"), "singleColumnBrowseResultsRenderer"), "tabs");
@@ -1089,18 +1168,26 @@ export function parseArtistPage(response: any): {
 
   const songs: ParsedSong[] = [];
   const shelves: HomeShelf[] = [];
+  const recentReleases: Album[] = [];
+  let topSongsBrowse: { id: string; params?: string } | null = null;
   for (const section of sections) {
     const shelf = o(section, "musicShelfRenderer");
     if (shelf) {
+      const before = songs.length;
       for (const row of a(shelf, "contents") ?? []) {
         const song = parseResponsiveListItem(o(row, "musicResponsiveListItemRenderer"), credit);
         if (song && !songs.some((x) => x.id === song.id)) songs.push(song);
+      }
+      const browse = shelf.bottomEndpoint?.browseEndpoint;
+      const id = s(browse, "browseId");
+      if (!topSongsBrowse && songs.length > before && id && /^VL[\w-]+$/.test(id)) {
+        topSongsBrowse = { id, params: s(browse, "params") ?? undefined };
       }
     }
     const carousel = o(section, "musicCarouselShelfRenderer");
     if (carousel) {
       const carouselHeader = o(o(carousel, "header"), "musicCarouselShelfBasicHeaderRenderer");
-      const title = text(o(carouselHeader, "title"));
+      const title = text(o(carouselHeader, "title")).trim();
       if (VIDEO_WORD.test(title)) continue;
       const items: HomeItem[] = [];
       for (const card of a(carousel, "contents") ?? []) {
@@ -1109,7 +1196,25 @@ export function parseArtistPage(response: any): {
         // the songs live in the shelf above.
         if (parsed && parsed.browseId) items.push(parsed.item);
       }
-      if (title.trim() && items.length) shelves.push({ title, items });
+      if (title && items.length) shelves.push({ title, items });
+      const discography = /^(?:albums?|singles?(?:\s*&\s*eps?)?|eps?)$/i.test(title) ||
+        collectRenderers(carouselHeader, "browseEndpoint").some((endpoint) => pageTypeOf(endpoint) === "MUSIC_PAGE_TYPE_ARTIST_DISCOGRAPHY");
+      if (discography) {
+        let newest: Album | null = null;
+        for (const { album } of items) {
+          if (!album) continue;
+          const billing = album.artist.split("•").map((part) => part.trim());
+          const year = billing.find((part) => YEAR.test(part));
+          if (!year) continue;
+          const type = billing.find((part) => RELEASE_WORDS.has(part.toLowerCase()))?.toLowerCase();
+          const releaseType = type === "single" ? "Single" : type === "ep" ? "EP" : "Album";
+          // For the same year, keep the first release in this shelf's own order.
+          if (!newest || year > (newest.year ?? "")) {
+            newest = { ...album, artist: credit.artistName ?? album.artist, year, releaseType };
+          }
+        }
+        if (newest && !recentReleases.some((release) => release.id === newest.id)) recentReleases.push(newest);
+      }
     }
   }
   return {
@@ -1118,7 +1223,10 @@ export function parseArtistPage(response: any): {
     description: parseDescription(response),
     subscriberCount: subscriberCount(header),
     monthlyListeners: monthlyListeners(header),
+    recentReleases: recentReleases.sort((a, b) => Number(b.year) - Number(a.year) ||
+      Number(b.releaseType === "Album") - Number(a.releaseType === "Album")),
     songs,
+    topSongsBrowse,
     shelves,
   };
 }

@@ -19,7 +19,7 @@ async function load() {
     bundle: true, platform: "node", format: "cjs", write: false,
     plugins: [{ name: "stub", setup(b) {
       b.onResolve({ filter: /^\.\.?\// }, (a) => ({ path: a.path, namespace: "stub" }));
-      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "module.exports = {};", loader: "js" }));
+      b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: "exports.evictOldest = () => {};", loader: "js" }));
     } }],
   });
   fs.mkdirSync(".test-build", { recursive: true });
@@ -27,7 +27,7 @@ async function load() {
   fs.writeFileSync(outfile, outputFiles[0].text);
   return require(outfile);
 }
-const { appleScore, hlsVariant, hlsSingleFile } = await load();
+const { appleScore, hlsVariant, hlsSingleFile, artistArtworkFor } = await load();
 
 test("Apple: the artist is a gate, the title and album score, compilations are out", () => {
   const hit = (name, artistName, albumName) => ({ name, artistName, albumName });
@@ -60,8 +60,54 @@ https://cdn.example/a/clip_1080_high.m3u8
 clip_1080_low.m3u8
 `;
 
+test("artist thumbnails use static editorial or profile artwork without fetching video playlists", async (t) => {
+  const artist = "Motion Artist";
+  const profileOnlyArtist = "Profile Only Artist";
+  const image = (name) => ({ url: `https://is1-ssl.mzstatic.com/${name}/{w}x{h}bb.jpg`, width: 1200, height: 675 });
+  const host = "https://a.itunes.apple.com";
+  const masterUrl = `${host}/a/master.m3u8`;
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    requests.push(url);
+    if (url === "https://music.apple.com/us/browse") return new Response("/assets/index-demo.js");
+    if (url === "https://music.apple.com/assets/index-demo.js") return new Response(`eyJ9.${payload}.signature`);
+    const request = new URL(url);
+    if (request.pathname.endsWith("/search")) {
+      const name = request.searchParams.get("term");
+      const id = name === artist ? "42" : "43";
+      return Response.json({ results: { artists: { data: [{ id, attributes: { name, artwork: image("profile") } }] } } });
+    }
+    if (/\/artists\/(42|43)$/.test(request.pathname)) {
+      return Response.json({ data: [{ attributes: {
+        editorialArtwork: request.pathname.endsWith("/42") ? { centeredFullscreenBackground: image("background") } : undefined,
+        editorialVideo: { motionArtistWide16x9: { video: masterUrl, previewFrame: image("preview") } },
+      } }] });
+    }
+    if (url === masterUrl) return new Response(MASTER.replaceAll("https://cdn.example", host));
+    if (url === `${host}/a/clip_768.m3u8`) {
+      return new Response('#EXTM3U\n#EXT-X-MAP:URI="clip.mp4",BYTERANGE="40@0"\n#EXTINF:4\n#EXT-X-BYTERANGE:80@40\nclip.mp4');
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const still = await artistArtworkFor(artist, false);
+  assert.equal(still.still, image("background").url.replace("{w}x{h}", "1200x675"));
+  const profile = await artistArtworkFor(profileOnlyArtist, false);
+  assert.equal(profile.still, image("profile").url.replace("{w}x{h}", "1200x675"));
+  assert.equal(still.motion, null);
+  assert.equal(requests.some((url) => url.endsWith(".m3u8")), false);
+
+  const [header, thumbnail] = await Promise.all([artistArtworkFor(artist, true), artistArtworkFor(artist, false)]);
+  assert.equal(header.still, still.still);
+  assert.equal(header.motion, `${host}/a/clip.mp4`);
+  assert.deepEqual(thumbnail, still);
+  assert.equal(requests.filter((url) => new URL(url).pathname.endsWith("/artists/42")).length, 1);
+});
+
 test("Apple's HLS: the H.264 rendition with the most pixels, at its lowest rate", () => {
   assert.equal(hlsVariant(MASTER, "https://cdn.example/a/master.m3u8"), "https://cdn.example/a/clip_1080_low.m3u8");
+  assert.equal(hlsVariant(MASTER, "https://cdn.example/a/master.m3u8", 1280 * 720), "https://cdn.example/a/clip_768.m3u8");
   assert.equal(hlsVariant(MASTER.replace(/avc1/g, "hvc1"), "https://cdn.example/a/master.m3u8"), null, "HEVC only");
   assert.equal(hlsVariant("#EXTM3U\n", "https://cdn.example/m.m3u8"), null);
 });
