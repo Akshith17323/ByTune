@@ -15,7 +15,7 @@ async function harness({ legacyStores = false } = {}) {
   // Negative control: remove only the exact-name gate, keeping sender protection intact.
   if (legacyStores) source = source.replaceAll("    assertRendererStore(name);", "");
   const { code } = await transform(source + "\nexport { registerIpc };", { loader: "ts", format: "cjs" });
-  const handles = new Map(), calls = [];
+  const handles = new Map(), listeners = new Map(), calls = [];
   const module = { exports: {} };
   vm.runInNewContext(code, {
     module, exports: module.exports, console, URL, __dirname: root,
@@ -24,7 +24,16 @@ async function harness({ legacyStores = false } = {}) {
       if (name === "electron") return {
         app: { requestSingleInstanceLock: () => false, quit() {}, getPath: () => path.join(root, "userdata") },
         protocol: { registerSchemesAsPrivileged() {} },
-        ipcMain: { handle: (n, fn) => handles.set(n, fn), on() {} },
+        ipcMain: {
+          handle: (name, fn) => {
+            assert.ok(!handles.has(name), `Duplicate IPC handler for ${name}`);
+            handles.set(name, fn);
+          },
+          on: (name, fn) => listeners.set(name, fn),
+        },
+      };
+      if (name === "./canvas") return {
+        artistArtworkFor: (...args) => { calls.push(["artistArtwork", ...args]); return { still: "cover" }; },
       };
       if (name === "./pip") return { registerPipIpc() {}, isTrustedSender: e => e?.trusted === true };
       if (name === "./downloads") return { addDownloadListener() {}, defaultDownloadDir: async () => path.join(root, "downloads"), exportDownloadDir: () => path.join(root, "exports") };
@@ -81,10 +90,20 @@ async function harness({ legacyStores = false } = {}) {
   module.exports.registerIpc();
   return {
     calls,
+    send: (channel) => listeners.get(channel)({ trusted: true, sender: {} }),
     invoke: (channel, name, trusted = true) => Promise.resolve().then(() => handles.get(channel)({ trusted }, name, {}, "scope")),
     call: (channel, ...args) => Promise.resolve().then(() => handles.get(channel)({ trusted: true }, ...args)),
   };
 }
+
+test("artist artwork is available at startup and survives repeated intro completion", async () => {
+  const h = await harness();
+  assert.deepEqual(await h.call("canvas:artistArtwork", " Singer ", true), { still: "cover" });
+  h.send("window:introDone");
+  h.send("window:introDone");
+  assert.deepEqual(await h.call("canvas:artistArtwork", "Singer", false), { still: "cover" });
+  assert.deepEqual(h.calls, [["artistArtwork", "Singer", true], ["artistArtwork", "Singer", false]]);
+});
 
 test("reserved/noncanonical persistence names are rejected before storage on both channels", async () => {
   const h = await harness();

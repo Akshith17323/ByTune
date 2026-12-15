@@ -78,10 +78,10 @@ const api = {
   remoteArtBytes: (url: string) => ipcRenderer.invoke("art:remoteBytes", url),
   getCanvas: (q: { title: string; artist: string; album?: string }) =>
     ipcRenderer.invoke("canvas:get", q),
-
-  // Updates (electron/updater.ts): where things stand, and what can be done about it.
   getArtistArtwork: (name: string, animate: boolean): Promise<ArtistArtwork | null> =>
     ipcRenderer.invoke("canvas:artistArtwork", name, animate),
+
+  // Updates (electron/updater.ts): where things stand, and what can be done about it.
   updateState: (): Promise<UpdateState> => ipcRenderer.invoke("updates:state"),
   checkForUpdates: (): Promise<void> => ipcRenderer.invoke("updates:check"),
   installUpdate: (): Promise<void> => ipcRenderer.invoke("updates:install"),
